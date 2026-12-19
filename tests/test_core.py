@@ -273,3 +273,119 @@ def test_persona_and_name_in_prompt():
     s = Settings(user_name="Piyush", personality="butler")
     text = build_system(s)
     assert "Address the user as Piyush" in text and "butler" in text
+
+
+# ---------------------------------------------------------------------- local model
+class FakeOllama:
+    """Stands in for httpx: returns the queued chat replies and records the requests."""
+
+    def __init__(self, replies):
+        self.replies, self.bodies = list(replies), []
+
+    def post(self, url, json=None, timeout=None):
+        import copy
+
+        self.bodies.append(copy.deepcopy(json))
+        msg = self.replies.pop(0)
+        return SimpleNamespace(status_code=200, text="", json=lambda: {"message": msg})
+
+
+def click_call(x, y):
+    return {"function": {"name": "computer_use", "arguments": {"action": "left_click", "coordinate": [x, y]}}}
+
+
+def test_local_action_mapping():
+    from jarvis.local_agent import to_action
+
+    assert to_action({"action": "left_click", "coordinate": [500, 500]}, 1367, 855) == (
+        "left_click", {"coordinate": [683, 427]})
+    assert to_action({"action": "key", "keys": ["Ctrl", "S"]}, 100, 100) == ("key", {"text": "ctrl+s"})
+    assert to_action({"action": "type", "text": "hi"}, 100, 100) == ("type", {"text": "hi"})
+    assert to_action({"action": "left_click", "coordinate": [2000, -5]}, 101, 101)[1]["coordinate"] == [100, 0]
+    with pytest.raises(ValueError):
+        to_action({"action": "fly"}, 100, 100)
+
+
+def test_local_agent_clicks_then_answers(monkeypatch):
+    from jarvis.local_agent import LocalAgent
+
+    clicks = []
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: clicks.append(a))
+
+    http = FakeOllama([{"content": "", "tool_calls": [click_call(500, 500)]},
+                       {"content": "Clicked the middle."}])
+    ui = RecUI()
+    a = LocalAgent(Settings(local_model="qwen3-vl:4b-instruct"), FakeScreen(), ui=ui, http=http)
+    r = a.run("click the middle")
+    assert r.ok and r.text == "Clicked the middle." and r.actions == 1 and len(clicks) == 1
+    x, y, _ = ui.points[0]
+    assert abs(x - 1440) <= 3 and abs(y - 900) <= 3
+    first, second = http.bodies
+    assert first["model"] == "qwen3-vl:4b-instruct" and first["tools"][0]["function"]["name"] == "computer_use"
+    assert len(first["messages"][-1]["images"]) == 1
+    # only the newest screenshot is kept in the conversation
+    assert sum(1 for m in second["messages"] if m.get("images")) == 1
+
+
+def test_local_point_mode_refuses_clicks():
+    from jarvis.local_agent import LocalAgent
+
+    http = FakeOllama([{"content": "", "tool_calls": [click_call(10, 10)]}, {"content": "It's there."}])
+    ui = RecUI()
+    a = LocalAgent(Settings(mode="point"), FakeScreen(), ui=ui, http=http)
+    r = a.run("where is it")
+    assert r.actions == 0 and not ui.points
+    assert "point mode" in http.bodies[1]["messages"][-2]["content"]
+
+
+def test_out_of_credits_falls_back_to_local(monkeypatch):
+    import time as _t
+
+    from jarvis import tasks as tasks_mod
+    from jarvis.local_agent import LocalAgent
+    from jarvis.tasks import TaskManager
+
+    class BadRequestError(Exception):
+        pass
+
+    class Broke:
+        class beta:
+            class messages:
+                @staticmethod
+                def create(**kw):
+                    raise BadRequestError("Your credit balance is too low to access the Anthropic API.")
+
+    class FakeLocal(LocalAgent):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, http=FakeOllama([{"content": "Hello from the local model."}]), **kw)
+
+    monkeypatch.setattr(tasks_mod, "LocalAgent", FakeLocal)
+    monkeypatch.setattr(tasks_mod, "get_api_key", lambda: "sk-ant-api-test")
+
+    class App:
+        done = []
+
+        def point(self, *a):
+            pass
+
+        def confirm(self, *a):
+            return True
+
+        def task_done(self, t):
+            self.done.append(t)
+
+        def changed(self):
+            pass
+
+    app = App()
+    m = TaskManager(Settings(provider="auto"), FakeScreen(), app, client_factory=Broke)
+    assert not m.use_local()
+    m.submit("hi")
+    for _ in range(100):
+        if app.done:
+            break
+        _t.sleep(0.05)
+    t = app.done[0]
+    assert t.status == "done" and t.local
+    assert "out of API credits" in t.reply and "Hello from the local model." in t.reply
+    assert m.use_local()  # Claude is skipped for a while after that

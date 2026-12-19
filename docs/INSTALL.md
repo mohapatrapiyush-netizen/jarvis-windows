@@ -25,6 +25,16 @@ account, separately from any Claude.ai subscription.
 
 If you just want to look around first, turn on **Demo mode** in Settings > AI. It needs no key.
 
+### No API key? Use a free local model
+
+Jarvis can run on a vision model in [Ollama](https://ollama.com) on your PC instead of Claude. It's free and private,
+but small models are much weaker at clicking the right thing, so expect misses on anything beyond simple tasks.
+
+1. Install Ollama from [ollama.com](https://ollama.com).
+2. In a terminal, run `ollama pull qwen3-vl:4b-instruct` (about 3.3 GB).
+3. In Jarvis, open **Settings > AI** and set **Use** to **Local model only**. The default setting uses Claude and
+   switches to the local model on its own when Claude is out of credits.
+
 ## 3. Use it
 
 - Press **Ctrl+Space**, or click the small **mic** next to the orb, and say what you want. You can also click the

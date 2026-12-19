@@ -22,6 +22,11 @@ MODELS = {
 }
 FAST_MODE_MODELS = {"claude-opus-5-5", "claude-fable-5-2"}
 PERSONALITIES = ("butler", "friendly", "concise")
+PROVIDERS = {
+    "auto": "Claude, or the local model if Claude can't be used",
+    "claude": "Claude only",
+    "local": "Local model only (free, offline)",
+}
 
 
 def app_dir() -> Path:
@@ -46,6 +51,11 @@ class Settings:
     # Keep the conversation for follow-ups ("now the second one") for this many seconds.
     follow_up_seconds: int = 180
     demo: bool = False
+    # Which brain: auto (Claude, or the local model when Claude can't be used, e.g. out of credits),
+    # claude (Claude only) or local (the local model only; free, offline, weaker at clicking).
+    provider: str = "auto"
+    local_url: str = "http://127.0.0.1:11434"  # Ollama
+    local_model: str = "qwen3-vl:4b-instruct"
     # Personal
     user_name: str = ""
     personality: str = "butler"
@@ -97,6 +107,10 @@ class Settings:
             self.personality = "butler"
         if self.appearance not in ("dark", "light", "system"):
             self.appearance = "dark"
+        if self.provider not in PROVIDERS:
+            self.provider = "auto"
+        self.local_url = (self.local_url or "http://127.0.0.1:11434").strip()
+        self.local_model = (self.local_model or "qwen3-vl:4b-instruct").strip()
         if self.tts_engine not in ("natural", "windows"):
             self.tts_engine = "natural"
         self.screenshot_long_edge = max(640, min(int(self.screenshot_long_edge), 1920))

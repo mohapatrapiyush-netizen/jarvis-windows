@@ -72,6 +72,7 @@ sequenceDiagram
 | Job | Model | Where it runs |
 |---|---|---|
 | Seeing the screen and deciding actions | **Claude Opus 5.5** (`claude-opus-5-5`) by default. Settings > AI also offers Sonnet 5.5, Haiku 5.5, Fable 5.2 and Opus 5 | Anthropic API (cloud) |
+| Seeing the screen and deciding actions, free and offline | **Qwen3-VL 4B Instruct** (`qwen3-vl:4b-instruct`) in **Ollama**, or any Ollama vision model with tool calling. Used when you pick the local model, or automatically when Claude is out of credits | On your PC (GPU via Vulkan, including AMD integrated graphics) |
 | Speech to text | **Whisper base.en** via `faster-whisper` (CTranslate2, int8 on CPU). Settings > Voice also offers tiny.en, small.en, small and medium | On your PC, offline |
 | Text to speech, natural | **Microsoft Edge neural voices** via `edge-tts`. Default `en-GB-RyanNeural`, 16 voices to choose from | Microsoft's speech service (cloud) |
 | Text to speech, offline fallback | **Windows System.Speech** voices built into Windows | On your PC |
@@ -88,6 +89,23 @@ sequenceDiagram
 - Fast mode (`speed="fast"`) is offered only for Opus 5.5 and Fable 5.2, which support it.
 - `max_tokens=16000` per turn. Screenshots are scaled so the long edge is 1366 px, and coordinates are mapped back
   to physical pixels (the PC runs at 150% scaling).
+
+### Local model details (`local_agent.py`)
+
+- `LocalAgent` has the same shape as `Agent`, so the task manager runs either one. It reuses the same `Executor`,
+  mouse and keyboard code, safety modes and turn-taking.
+- It calls Ollama's native `POST /api/chat` with the screenshot as an image, one `computer_use` function tool
+  (click, double/right click, move, type, key, scroll, drag, wait), `num_ctx` 8192 and `keep_alive` 15 minutes.
+  It uses only the Python standard library for HTTP.
+- The model gives coordinates on a 0-1000 grid over the screenshot, which is what Qwen3-VL is trained on. Jarvis
+  converts them to screen pixels.
+- Screenshots are shrunk to a 1024 px long edge, and only the newest one is kept in the conversation, so a 4B
+  model on an integrated GPU stays quick (about 10 to 30 seconds per step on a Radeon 880M).
+- **Fallback (`tasks.py`):** with Settings > AI > Use set to Auto, a Claude error that means Claude can't be used at
+  all (out of credits, key refused, no connection) re-runs the task on the local model. The reply starts with a
+  short note saying so, and Claude is skipped for 15 minutes. Picking a Claude model, or saving a new key, tries
+  Claude again straight away.
+- Small models miss more often than Claude. Point mode and Confirm mode work the same way as with Claude.
 
 ### Where the Whisper model lives
 
@@ -106,8 +124,9 @@ sequenceDiagram
 | `jarvis/main.py`, `__main__.py` | Entry point (`python -m jarvis`). CLI flags `--text`, `--mode`, `--demo`, `--yes` run one request without the UI. Under `pythonw` it logs to `jarvis.log` |
 | `jarvis/ui.py` | `JarvisApp`: builds the avatar, bubble, panel, pointer overlay and tray, registers the hotkey, routes voice and tasks, and handles screen-share visibility and click-through |
 | `jarvis/avatar.py` | The arc-reactor orb (idle, listening, working, speaking, alert states, task badge), the mic button beside it, and the speech bubble |
-| `jarvis/tasks.py` | `TaskManager`: up to 8 tasks at once, follow-ups, stop, error messages |
+| `jarvis/tasks.py` | `TaskManager`: up to 8 tasks at once, follow-ups, stop, error messages, and choosing Claude or the local model (with the out-of-credits fallback) |
 | `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
+| `jarvis/local_agent.py` | The same agent loop on a local vision model in Ollama |
 | `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen |
 | `jarvis/inputs.py` | Win32 `SendInput`: pointer glide, clicks, drags, scroll, key combos, Unicode typing |
 | `jarvis/screen.py` | DPI awareness, `mss` screenshots, scaling geometry, and hiding windows from capture (`SetWindowDisplayAffinity`) |
@@ -143,7 +162,7 @@ sequenceDiagram
 
 | Data | Where it goes |
 |---|---|
-| Screenshots of your primary monitor and your request text | Anthropic API, for each turn of a task |
+| Screenshots of your primary monitor and your request text | Anthropic API, for each turn of a task. With the local model they stay on the PC |
 | Your voice | Nowhere. It is transcribed on the PC and the audio is discarded |
 | Jarvis's spoken replies | Microsoft's speech service when a natural voice is used. Nothing is sent with the Windows voice |
 | API key | Windows Credential Manager, service `Jarvis-Anthropic` |
@@ -165,7 +184,8 @@ visible.
 ## Known limits
 
 - Jarvis sees and acts on the **primary monitor** only.
-- Real tasks need an Anthropic API key and are billed to that account. Demo mode works without one.
+- Claude tasks need an Anthropic API key and are billed to that account. The local model and Demo mode work
+  without one.
 - Apps running as administrator ignore input from a normal-privilege Jarvis (a Windows rule). Start Jarvis as
   administrator if it needs to drive them.
 

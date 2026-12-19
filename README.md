@@ -83,12 +83,33 @@ Tray icon > Settings, or the gear on the bar. Stored in `%APPDATA%\Jarvis\config
 | General | your name, personality, mode, shortcut, follow-up window, start with Windows |
 | Appearance | theme, dark/light/system, avatar size, panel opacity, open expanded, show in screen shares |
 | Voice | microphone on/off, speech recognition model, read replies aloud, natural or Windows voice, voice, speed, pitch, preview |
-| AI | API key, model, effort, fast mode, tasks at once (1-8), max steps per task, screenshot detail, demo |
+| AI | API key, Claude or local model (or Claude with local fallback), Claude model, local model and Ollama address, effort, fast mode, tasks at once (1-8), max steps per task, screenshot detail, demo |
 | Privacy | what leaves your PC, open the data folder |
+
+## Free local model (no API key, no credits)
+
+Jarvis can also run on a vision model in [Ollama](https://ollama.com) on your own PC. It's free, and your screen
+never leaves the PC. Small local models are much weaker than Claude at clicking the right thing, so they're best for
+questions about your screen and simple tasks.
+
+```powershell
+ollama pull qwen3-vl:4b-instruct     # about 3.3 GB; runs on the GPU, including AMD integrated graphics
+```
+
+In **Settings > AI > Use**, pick one of:
+
+- **Claude, or the local model if Claude can't be used** (default). If Claude says you're out of credits, the key is
+  refused or there's no connection, the task runs on the local model instead, and Jarvis keeps using it for 15
+  minutes before trying Claude again.
+- **Claude only.**
+- **Local model only.** You can also pick it from the model menu at the bottom of the panel.
+
+From a terminal: `python -m jarvis --local --mode point --text "where is the Start button?"`
 
 ## What leaves your PC
 
-Only while a request runs: your request text and screenshots of your main screen go to Anthropic's API. Nothing is
+Only while a request runs: your request text and screenshots of your main screen go to Anthropic's API (or stay
+on your PC when the local model runs the task). Nothing is
 sent when you're not using it. Your voice stays local. With the natural voice on, the reply text (never your voice
 or screen) goes to Microsoft's speech service to be read aloud.
 

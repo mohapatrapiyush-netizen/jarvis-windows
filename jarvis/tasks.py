@@ -8,8 +8,11 @@ import traceback
 from dataclasses import dataclass, field
 
 from .agent import Agent
-from .config import Settings
+from .config import Settings, get_api_key
 from .desktop import Desktop
+from .local_agent import LocalAgent, LocalUnavailable
+
+CLAUDE_RETRY_AFTER = 15 * 60  # after Claude fails for billing or sign-in, use the local model this long
 
 
 @dataclass
@@ -18,6 +21,7 @@ class Task:
     text: str
     agent: Agent
     status: str = "running"  # running, done, failed, stopped
+    local: bool = False  # run by the local model
     detail: str = ""
     reply: str = ""
     started: float = field(default_factory=time.monotonic)
@@ -58,7 +62,9 @@ class TaskManager:
         self.tasks: dict[int, Task] = {}
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
-        self._last_agent: Agent | None = None
+        self._last_agent = None
+        self.claude_down_until = 0.0
+        self.claude_down_reason = ""
 
     # ------------------------------------------------------------------ queries
     def running(self) -> list[Task]:
@@ -73,6 +79,25 @@ class TaskManager:
     def on_change(self) -> None:
         self.app.changed()
 
+    def use_local(self) -> bool:
+        """Should a new task run on the local model?"""
+        s = self.settings
+        if s.demo:
+            return False
+        if s.provider == "local":
+            return True
+        if s.provider == "claude":
+            return False
+        return not get_api_key() or time.monotonic() < self.claude_down_until
+
+    def _new_agent(self, task_id: int, local: bool):
+        common = dict(ui=TaskUI(self, task_id), desktop=self.desktop, task_id=task_id,
+                      parallel=lambda: self.running_count() > 1)
+        if local:
+            return LocalAgent(self.settings, self.screen, **common)
+        client = self.client_factory() if self.client_factory else None
+        return Agent(self.settings, self.screen, client=client, **common)
+
     # ------------------------------------------------------------------ control
     def submit(self, text: str, fresh: bool = False) -> Task | str:
         text = text.strip()
@@ -83,17 +108,18 @@ class TaskManager:
                 return (f"{self.settings.max_parallel} tasks are already running. Wait for one to finish "
                         "or stop one first.")
             task_id = next(self._ids)
-            if not self.running() and not fresh and self._last_agent is not None:
-                agent = self._last_agent  # follow-up: keep the conversation going
+            local = self.use_local()
+            last = self._last_agent
+            if (not self.running() and not fresh and last is not None
+                    and isinstance(last, LocalAgent) == local):
+                agent = last  # follow-up: keep the conversation going
                 agent.task_id = task_id
                 agent.ui = agent.executor.ui = TaskUI(self, task_id)
             else:
                 if not self.running():
                     self.desktop.stop_all.clear()
-                client = self.client_factory() if self.client_factory else None
-                agent = Agent(self.settings, self.screen, ui=TaskUI(self, task_id), client=client,
-                              desktop=self.desktop, task_id=task_id, parallel=lambda: self.running_count() > 1)
-            task = Task(task_id, text, agent)
+                agent = self._new_agent(task_id, local)
+            task = Task(task_id, text, agent, local=local)
             self.tasks[task_id] = task
             # Keep the list short: forget finished tasks beyond the newest 20.
             for old in sorted(self.tasks)[:-20]:
@@ -105,7 +131,26 @@ class TaskManager:
 
     def _run(self, task: Task) -> None:
         try:
-            result = task.agent.run(task.text)
+            try:
+                result = task.agent.run(task.text)
+            except Exception as e:
+                if not (self.settings.provider == "auto" and not task.local and claude_unusable(e)):
+                    raise
+                # Claude can't be used right now (e.g. out of credits): do it with the local model instead.
+                traceback.print_exc()
+                first = time.monotonic() >= self.claude_down_until
+                self.claude_down_until = time.monotonic() + CLAUDE_RETRY_AFTER
+                self.claude_down_reason = friendly_error(e)
+                task.agent = self._new_agent(task.id, local=True)
+                task.local = True
+                self.on_change()
+                try:
+                    result = task.agent.run(task.text)
+                except LocalUnavailable as le:
+                    raise LocalUnavailable(f"Claude isn't available ({claude_why(e)}), and the local model "
+                                           f"couldn't run either. {le}") from le
+                if first and not task.agent.stop.is_set():
+                    result.text = f"Claude isn't available ({claude_why(e)}), so I used the local model. {result.text}"
             task.reply = result.text
             if task.agent.stop.is_set() or self.desktop.stop_all.is_set():
                 task.status = "stopped"
@@ -142,6 +187,28 @@ class TaskManager:
                 t.agent.reset_client()
 
 
+def claude_unusable(e: Exception) -> bool:
+    """Errors that mean Claude can't be used at all right now, rather than a problem with this request."""
+    name = type(e).__name__
+    msg = str(e).lower()
+    if name in ("AuthenticationError", "PermissionDeniedError", "APIConnectionError", "APITimeoutError"):
+        return True
+    if "no anthropic api key" in msg:
+        return True
+    return any(w in msg for w in ("credit balance", "billing", "insufficient", "quota", "spend limit"))
+
+
+def claude_why(e: Exception) -> str:
+    msg = str(e).lower()
+    if any(w in msg for w in ("credit balance", "billing", "insufficient", "quota", "spend limit")):
+        return "out of API credits"
+    if type(e).__name__ in ("APIConnectionError", "APITimeoutError"):
+        return "no connection"
+    if "no anthropic api key" in msg:
+        return "no API key"
+    return "the key was refused"
+
+
 def friendly_error(e: Exception) -> str:
     name = type(e).__name__
     msg = str(e)
@@ -155,6 +222,10 @@ def friendly_error(e: Exception) -> str:
         return "Anthropic says slow down (rate limit). Try again in a minute, or run fewer tasks at once."
     if name in ("APIConnectionError", "APITimeoutError"):
         return "Couldn't reach Anthropic. Check your internet connection."
+    if name == "LocalUnavailable":
+        return msg
+    if name == "BadRequestError" and "credit balance" in msg.lower():
+        return "Your Anthropic account is out of credits. Add some at console.anthropic.com > Billing."
     if name == "BadRequestError":
         return f"The request was rejected: {msg[:300]}"
     return msg or name

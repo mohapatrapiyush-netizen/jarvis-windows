@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--text", help="Run one request without the bar, then exit.")
     p.add_argument("--mode", choices=["act", "confirm", "point"], help="Override the mode for this run.")
     p.add_argument("--demo", action="store_true", help="Use the scripted demo model (no key, no network).")
+    p.add_argument("--local", action="store_true", help="Use the local model in Ollama for this run.")
     p.add_argument("--yes", action="store_true", help="With --text --mode confirm: allow every step.")
     args = p.parse_args(argv)
 
@@ -46,7 +47,13 @@ def main(argv: list[str] | None = None) -> int:
         ui = NullUI()
         if args.yes:
             ui.confirm = lambda summary: True  # type: ignore[method-assign]
-        agent = Agent(settings, Screen(settings.screenshot_long_edge), ui=ui)
+        screen = Screen(settings.screenshot_long_edge)
+        if args.local or (settings.provider == "local" and not settings.demo):
+            from .local_agent import LocalAgent
+
+            agent = LocalAgent(settings, screen, ui=ui)
+        else:
+            agent = Agent(settings, screen, ui=ui)
         result = agent.run(args.text)
         print(result.text)
         print(f"[done] ok={result.ok} turns={result.turns} actions={result.actions}", file=sys.stderr)

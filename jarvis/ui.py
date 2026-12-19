@@ -329,9 +329,13 @@ class Panel:
         p, s = self.p, self.app.settings
         m = tk.Menu(self.win, tearoff=0, bg=p.surface, fg=p.fg, activebackground=p.accent,
                     activeforeground=p.on_accent)
+        current = "local" if s.provider == "local" else s.model
         for mid, label in MODELS.items():
-            m.add_radiobutton(label=label, value=mid, variable=tk.StringVar(value=s.model),
+            m.add_radiobutton(label=label, value=mid, variable=tk.StringVar(value=current),
                               command=lambda x=mid: self.app.set_model(x))
+        m.add_separator()
+        m.add_radiobutton(label=f"Local: {s.local_model} (free, on this PC)", value="local",
+                          variable=tk.StringVar(value=current), command=lambda: self.app.set_model("local"))
         m.tk_popup(e.x_root, e.y_root)
 
     def refresh_footer(self):
@@ -340,7 +344,11 @@ class Panel:
             on = mode == s.mode
             chip.configure(bg=p.accent if on else p.surface2, fg=p.on_accent if on else p.muted)
         fast = " ⚡" if s.fast_mode else ""
-        self.model_lbl.configure(text=f"{SHORT_MODEL.get(s.model, s.model)}{fast} ▾")
+        if self.app.tasks.use_local():
+            name = s.local_model.split(":")[0]
+            self.model_lbl.configure(text=f"Local · {name} ▾")
+        else:
+            self.model_lbl.configure(text=f"{SHORT_MODEL.get(s.model, s.model)}{fast} ▾")
 
     # ------------------------------------------------------------------ layout
     def apply_size(self):
@@ -633,7 +641,10 @@ class JarvisApp:
             elif self.speaking:
                 status = "Speaking…"
             else:
-                status = "Online · ready" if (get_api_key() or self.settings.demo) else "Add an API key in Settings"
+                if self.tasks.use_local():
+                    status = "Online · local model"
+                else:
+                    status = "Online · ready" if (get_api_key() or self.settings.demo) else "Add an API key in Settings"
             self.panel.status.set(status)
             self.panel.render_tasks(self.tasks.recent())
             self.panel.refresh_footer()
@@ -861,7 +872,7 @@ class JarvisApp:
             self.new_conversation()
             self.panel.clear_text()
             return
-        if not get_api_key() and not self.settings.demo:
+        if not get_api_key() and not self.settings.demo and self.settings.provider == "claude":
             self.notify("Add an Anthropic API key first (Settings > AI), or turn on Demo mode.", error=True)
             self.open_settings(tab="AI")
             return
@@ -894,6 +905,15 @@ class JarvisApp:
         self.panel.refresh_footer()
 
     def set_model(self, model: str):
+        if model == "local":
+            self.settings.provider = "local"
+            self.settings.save()
+            self.tasks.reset_clients()
+            self.panel.refresh_footer()
+            return
+        if self.settings.provider == "local":
+            self.settings.provider = "auto"
+        self.tasks.claude_down_until = 0.0  # picking a Claude model means: try Claude again
         self.settings.model = model
         self.settings.validate()
         self.settings.save()
@@ -907,6 +927,8 @@ class JarvisApp:
     def settings_saved(self, before: dict, key_changed: bool):
         s = self.settings
         self.tasks.reset_clients()
+        if key_changed or s.provider == "claude":
+            self.tasks.claude_down_until = 0.0
         if s.whisper_model != before["whisper_model"]:
             self.voice = Voice(s.whisper_model)
             if s.voice:
@@ -981,7 +1003,7 @@ class JarvisApp:
         hello = f"Good to see you{', ' + name if name else ''}. Press {self.settings.hotkey.title()} and talk, " \
                 "or type below."
         self.panel.add("jarvis", hello)
-        if not get_api_key() and not self.settings.demo:
+        if not get_api_key() and not self.settings.demo and self.settings.provider == "claude":
             self.open_settings(welcome=True)
         else:
             self.show_panel(listen=False)
