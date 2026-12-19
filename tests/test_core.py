@@ -389,3 +389,36 @@ def test_out_of_credits_falls_back_to_local(monkeypatch):
     assert t.status == "done" and t.local
     assert "out of API credits" in t.reply and "Hello from the local model." in t.reply
     assert m.use_local()  # Claude is skipped for a while after that
+
+
+def test_lmstudio_openai_format(monkeypatch):
+    import copy
+
+    from jarvis.local_agent import LocalAgent
+
+    class FakeOpenAI:
+        def __init__(self, replies):
+            self.replies, self.bodies, self.urls = list(replies), [], []
+
+        def post(self, url, json=None, timeout=None):
+            self.urls.append(url)
+            self.bodies.append(copy.deepcopy(json))
+            msg = self.replies.pop(0)
+            return SimpleNamespace(status_code=200, text="", json=lambda: {"choices": [{"message": msg}]})
+
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: None)
+    call = {"id": "abc", "type": "function",
+            "function": {"name": "computer_use", "arguments": '{"action": "left_click", "coordinate": [500, 500]}'}}
+    http = FakeOpenAI([{"content": None, "tool_calls": [call]}, {"content": "Done it."}])
+    a = LocalAgent(Settings(local_backend="lmstudio"), FakeScreen(), ui=RecUI(), http=http)
+    r = a.run("click")
+    assert r.text == "Done it." and r.actions == 1
+    assert http.urls[0] == "http://127.0.0.1:1234/v1/chat/completions"
+    first, second = http.bodies
+    assert first["model"] == "qwen/qwen3-vl-4b"
+    user = first["messages"][1]
+    assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    tool = [m for m in second["messages"] if m["role"] == "tool"][0]
+    assert tool["tool_call_id"] == "abc" and tool["content"] == "OK"
+    asst = [m for m in second["messages"] if m["role"] == "assistant"][0]
+    assert isinstance(asst["tool_calls"][0]["function"]["arguments"], str)

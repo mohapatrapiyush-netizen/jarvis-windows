@@ -22,6 +22,7 @@ MODELS = {
 }
 FAST_MODE_MODELS = {"claude-opus-5-5", "claude-fable-5-2"}
 PERSONALITIES = ("butler", "friendly", "concise")
+LOCAL_BACKENDS = {"ollama": "Ollama", "lmstudio": "LM Studio"}
 PROVIDERS = {
     "auto": "Claude, or the local model if Claude can't be used",
     "claude": "Claude only",
@@ -54,8 +55,11 @@ class Settings:
     # Which brain: auto (Claude, or the local model when Claude can't be used, e.g. out of credits),
     # claude (Claude only) or local (the local model only; free, offline, weaker at clicking).
     provider: str = "auto"
+    local_backend: str = "ollama"  # ollama or lmstudio
     local_url: str = "http://127.0.0.1:11434"  # Ollama
     local_model: str = "qwen3-vl:4b-instruct"
+    lmstudio_url: str = "http://127.0.0.1:1234"
+    lmstudio_model: str = "qwen/qwen3-vl-4b"
     # Personal
     user_name: str = ""
     personality: str = "butler"
@@ -111,6 +115,10 @@ class Settings:
             self.provider = "auto"
         self.local_url = (self.local_url or "http://127.0.0.1:11434").strip()
         self.local_model = (self.local_model or "qwen3-vl:4b-instruct").strip()
+        if self.local_backend not in LOCAL_BACKENDS:
+            self.local_backend = "ollama"
+        self.lmstudio_url = (self.lmstudio_url or "http://127.0.0.1:1234").strip()
+        self.lmstudio_model = (self.lmstudio_model or "qwen/qwen3-vl-4b").strip()
         if self.tts_engine not in ("natural", "windows"):
             self.tts_engine = "natural"
         self.screenshot_long_edge = max(640, min(int(self.screenshot_long_edge), 1920))
@@ -122,6 +130,12 @@ class Settings:
         self.tts_pitch = max(-20, min(int(self.tts_pitch), 20))
         if self.fast_mode and self.model not in FAST_MODE_MODELS:
             self.fast_mode = False
+
+    def local_target(self) -> tuple[str, str, str]:
+        """(backend, address, model) of the local model in use."""
+        if self.local_backend == "lmstudio":
+            return "lmstudio", self.lmstudio_url, self.lmstudio_model
+        return "ollama", self.local_url, self.local_model
 
     def save(self, path: Path | None = None) -> None:
         path = path or app_dir() / "config.json"

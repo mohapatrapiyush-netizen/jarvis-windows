@@ -334,7 +334,8 @@ class Panel:
             m.add_radiobutton(label=label, value=mid, variable=tk.StringVar(value=current),
                               command=lambda x=mid: self.app.set_model(x))
         m.add_separator()
-        m.add_radiobutton(label=f"Local: {s.local_model} (free, on this PC)", value="local",
+        backend, _url, local_model = s.local_target()
+        m.add_radiobutton(label=f"Local: {local_model} (free, on this PC)", value="local",
                           variable=tk.StringVar(value=current), command=lambda: self.app.set_model("local"))
         m.tk_popup(e.x_root, e.y_root)
 
@@ -345,7 +346,7 @@ class Panel:
             chip.configure(bg=p.accent if on else p.surface2, fg=p.on_accent if on else p.muted)
         fast = " ⚡" if s.fast_mode else ""
         if self.app.tasks.use_local():
-            name = s.local_model.split(":")[0]
+            name = s.local_target()[2].split("/")[-1].split(":")[0]
             self.model_lbl.configure(text=f"Local · {name} ▾")
         else:
             self.model_lbl.configure(text=f"{SHORT_MODEL.get(s.model, s.model)}{fast} ▾")

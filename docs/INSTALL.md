@@ -27,13 +27,21 @@ If you just want to look around first, turn on **Demo mode** in Settings > AI. I
 
 ### No API key? Use a free local model
 
-Jarvis can run on a vision model in [Ollama](https://ollama.com) on your PC instead of Claude. It's free and private,
-but small models are much weaker at clicking the right thing, so expect misses on anything beyond simple tasks.
+Jarvis can run on a vision model on your PC instead of Claude. It's free and private, but small models are much
+weaker at clicking the right thing, so expect misses on anything beyond simple tasks.
 
-1. Install Ollama from [ollama.com](https://ollama.com).
-2. In a terminal, run `ollama pull qwen3-vl:4b-instruct` (about 3.3 GB).
-3. In Jarvis, open **Settings > AI** and set **Use** to **Local model only**. The default setting uses Claude and
-   switches to the local model on its own when Claude is out of credits.
+**With LM Studio (usually faster on laptops):**
+
+1. Install LM Studio from [lmstudio.ai](https://lmstudio.ai) and open it once.
+2. In a terminal, run `lms get qwen/qwen3-vl-4b` (about 3.2 GB), then `lms server start`. In LM Studio's settings
+   you can make it start with Windows so the server is always there.
+3. In Jarvis, open **Settings > AI**, set **Local model > Run it with** to **LM Studio**.
+
+**Or with Ollama:** install it from [ollama.com](https://ollama.com), run `ollama pull qwen3-vl:4b-instruct`, and
+set **Run it with** to **Ollama**.
+
+Then set **Use** to **Local model only**. The default setting uses Claude and switches to the local model on its
+own when Claude is out of credits.
 
 ## 3. Use it
 

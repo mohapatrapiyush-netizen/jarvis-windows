@@ -88,13 +88,18 @@ Tray icon > Settings, or the gear on the bar. Stored in `%APPDATA%\Jarvis\config
 
 ## Free local model (no API key, no credits)
 
-Jarvis can also run on a vision model in [Ollama](https://ollama.com) on your own PC. It's free, and your screen
+Jarvis can also run on a vision model on your own PC, in [LM Studio](https://lmstudio.ai) or
+[Ollama](https://ollama.com). It's free, and your screen
 never leaves the PC. Small local models are much weaker than Claude at clicking the right thing, so they're best for
 questions about your screen and simple tasks.
 
 ```powershell
-ollama pull qwen3-vl:4b-instruct     # about 3.3 GB; runs on the GPU, including AMD integrated graphics
+lms get qwen/qwen3-vl-4b             # LM Studio (about 3.2 GB), then start its server: lms server start
+ollama pull qwen3-vl:4b-instruct     # or Ollama (about 3.3 GB)
 ```
+
+Both run on the GPU, including AMD integrated graphics. On a Radeon 880M, LM Studio (Vulkan) was about 30% faster
+than Ollama with the same model. Pick which one Jarvis uses in **Settings > AI > Local model > Run it with**.
 
 In **Settings > AI > Use**, pick one of:
 

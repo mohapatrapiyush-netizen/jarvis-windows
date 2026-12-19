@@ -8,7 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import APP_NAME, __version__
-from .config import EFFORTS, MODELS, MODES, PERSONALITIES, PROVIDERS, app_dir, get_api_key, set_api_key
+from .config import EFFORTS, LOCAL_BACKENDS, MODELS, MODES, PERSONALITIES, PROVIDERS, app_dir, get_api_key, set_api_key
 from .speech import NATURAL_VOICES, windows_voices
 from .theme import THEMES, Palette, palette
 
@@ -151,18 +151,22 @@ class SettingsWindow:
         self._spin(ai, "Max steps per task", "max_turns", s.max_turns, 5, 200, 5)
         self._combo(ai, "Screenshot detail", "screenshot_long_edge", str(s.screenshot_long_edge),
                     {"1024": "Low (cheapest)", "1366": "Standard", "1600": "High", "1920": "Highest"})
-        self._head(ai, "Local model (Ollama)")
-        self._entry(ai, "Model", "local_model", s.local_model,
-                    hint="A vision model in Ollama, e.g. qwen3-vl:4b-instruct or gemma3:4b. Install it with "
-                         "'ollama pull <name>'. Free and private, but much weaker than Claude at clicking.")
+        self._head(ai, "Local model")
+        self._combo(ai, "Run it with", "local_backend", s.local_backend, LOCAL_BACKENDS)
+        self._entry(ai, "Ollama model", "local_model", s.local_model,
+                    hint="A vision model with tool calling, e.g. qwen3-vl:4b-instruct ('ollama pull <name>').")
         self._entry(ai, "Ollama address", "local_url", s.local_url)
+        self._entry(ai, "LM Studio model", "lmstudio_model", s.lmstudio_model,
+                    hint="The model's id in LM Studio, e.g. qwen/qwen3-vl-4b ('lms get <name>'). Start LM Studio's "
+                         "server. Local models are free and private, but much weaker than Claude at clicking.")
+        self._entry(ai, "LM Studio address", "lmstudio_url", s.lmstudio_url)
         self._check(ai, "Demo mode (no key, nothing leaves this PC)", "demo", s.demo)
 
         # ---------------- Privacy
         pv = tabs["Privacy"]
         self._head(pv, "What leaves this PC")
         for line in ("While a task runs: your request and screenshots of your main screen go to Anthropic.",
-                     "With the local model, screenshots stay on this PC (Ollama runs here).",
+                     "With a local model, screenshots stay on this PC (Ollama or LM Studio runs here).",
                      "Nothing is captured or sent when Jarvis is idle.",
                      "Your voice is transcribed on this PC and never sent.",
                      "With the natural voice on, reply text goes to Microsoft's speech service.",
@@ -358,7 +362,7 @@ class SettingsWindow:
                   "theme", "appearance", "avatar_size", "panel_expanded", "show_in_screen_share", "voice",
                   "whisper_model", "speak_replies", "tts_engine", "tts_voice", "tts_rate", "tts_pitch", "model",
                   "effort", "fast_mode", "max_parallel", "max_turns", "demo", "provider", "local_model",
-                  "local_url"):
+                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url"):
             try:
                 setattr(s, k, self._value(k))
             except (tk.TclError, ValueError):

@@ -162,6 +162,27 @@ def to_action(args: dict, shot_w: int, shot_h: int) -> tuple[str, dict]:
     raise ValueError(f"Unknown action {a!r}")
 
 
+def to_openai(m: dict) -> dict:
+    """One message from our (Ollama-style) history in OpenAI chat format."""
+    role = m.get("role")
+    if role == "user" and m.get("images"):
+        parts: list[dict] = [{"type": "text", "text": m.get("content") or ""}]
+        parts += [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + b}} for b in m["images"]]
+        return {"role": "user", "content": parts}
+    if role == "assistant" and m.get("tool_calls"):
+        calls = []
+        for c in m["tool_calls"]:
+            fn = c.get("function", {})
+            args = fn.get("arguments", {})
+            calls.append({"id": c.get("id", ""), "type": "function",
+                          "function": {"name": fn.get("name", "computer_use"),
+                                       "arguments": args if isinstance(args, str) else json.dumps(args)}})
+        return {"role": "assistant", "content": m.get("content") or "", "tool_calls": calls}
+    if role == "tool":
+        return {"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "content": m.get("content", "")}
+    return {"role": role, "content": m.get("content") or ""}
+
+
 class LocalAgent:
     """Same shape as agent.Agent, so the task manager can run either."""
 
@@ -194,26 +215,47 @@ class LocalAgent:
         system = SYSTEM + ("\n\n" + POINT_NOTE if s.mode == "point" else "")
         if s.user_name.strip():
             system += f"\n\nThe user's name is {s.user_name.strip()[:40]}."
+        backend, url, model = s.local_target()
+        if self._http is None:
+            self._http = Http()
+        if backend == "lmstudio":
+            return self._chat_openai(system, url, model)
         body = {
-            "model": s.local_model,
+            "model": model,
             "messages": [{"role": "system", "content": system}, *self.messages],
             "tools": [TOOL],
             "stream": False,
             "keep_alive": "15m",
             "options": {"num_ctx": 8192, "temperature": 0.2},
         }
-        if self._http is None:
-            self._http = Http()
-        post = self._http.post
         try:
-            r = post(s.local_url.rstrip("/") + "/api/chat", json=body, timeout=300)
+            r = self._http.post(url.rstrip("/") + "/api/chat", json=body, timeout=300)
         except Exception as e:
             raise LocalUnavailable("Couldn't reach Ollama. Start the Ollama app, then try again.") from e
         if r.status_code == 404:
-            raise LocalUnavailable(f"The local model {s.local_model} isn't installed. Run: ollama pull {s.local_model}")
+            raise LocalUnavailable(f"The local model {model} isn't installed. Run: ollama pull {model}")
         if r.status_code >= 400:
             raise LocalUnavailable(f"Ollama error: {r.text[:200]}")
         return r.json().get("message", {})
+
+    def _chat_openai(self, system: str, url: str, model: str) -> dict:
+        """LM Studio (or any OpenAI-compatible server): /v1/chat/completions."""
+        body = {
+            "model": model,
+            "messages": [{"role": "system", "content": system}, *[to_openai(m) for m in self.messages]],
+            "tools": [TOOL],
+            "temperature": 0.2,
+            "stream": False,
+        }
+        try:
+            r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=300)
+        except Exception as e:
+            raise LocalUnavailable("Couldn't reach LM Studio. Open LM Studio and start its server "
+                                   "(Developer > Start server, or run: lms server start).") from e
+        if r.status_code >= 400:
+            raise LocalUnavailable(f"LM Studio error: {r.text[:200]}. Is the model {model} downloaded?")
+        choices = r.json().get("choices") or [{}]
+        return choices[0].get("message") or {}
 
     def _shot(self) -> tuple[str, int, int]:
         img = self.screen.grab()
@@ -255,6 +297,9 @@ class LocalAgent:
                 self.last_activity = time.monotonic()
                 content = (msg.get("content") or "").strip()
                 calls = msg.get("tool_calls") or []
+                for i, c in enumerate(calls):  # ids pair each result with its call (OpenAI-style servers)
+                    if isinstance(c, dict) and not c.get("id"):
+                        c["id"] = f"call_{turn}_{i}"
                 self.messages.append({"role": "assistant", "content": msg.get("content") or "",
                                       **({"tool_calls": calls} if calls else {})})
                 if content:
@@ -265,8 +310,9 @@ class LocalAgent:
                     self.ui.status(content[:80])
                 results, done = self.run_calls(calls, shot_w, shot_h)
                 actions += done
-                for r in results:
-                    self.messages.append({"role": "tool", "tool_name": "computer_use", "content": r})
+                for c, r in zip(calls, results):
+                    self.messages.append({"role": "tool", "tool_name": "computer_use", "content": r,
+                                          "tool_call_id": c.get("id", "") if isinstance(c, dict) else ""})
                 time.sleep(0.3)  # let the screen settle
                 with self.desktop.lock:
                     img, shot_w, shot_h = self._shot()

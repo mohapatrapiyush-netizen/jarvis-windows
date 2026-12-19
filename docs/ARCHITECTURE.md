@@ -72,7 +72,7 @@ sequenceDiagram
 | Job | Model | Where it runs |
 |---|---|---|
 | Seeing the screen and deciding actions | **Claude Opus 5.5** (`claude-opus-5-5`) by default. Settings > AI also offers Sonnet 5.5, Haiku 5.5, Fable 5.2 and Opus 5 | Anthropic API (cloud) |
-| Seeing the screen and deciding actions, free and offline | **Qwen3-VL 4B Instruct** (`qwen3-vl:4b-instruct`) in **Ollama**, or any Ollama vision model with tool calling. Used when you pick the local model, or automatically when Claude is out of credits | On your PC (GPU via Vulkan, including AMD integrated graphics) |
+| Seeing the screen and deciding actions, free and offline | **Qwen3-VL 4B Instruct** in **LM Studio** (`qwen/qwen3-vl-4b`) or **Ollama** (`qwen3-vl:4b-instruct`), or any vision model there with tool calling. Used when you pick the local model, or automatically when Claude is out of credits | On your PC (GPU via Vulkan, including AMD integrated graphics) |
 | Speech to text | **Whisper base.en** via `faster-whisper` (CTranslate2, int8 on CPU). Settings > Voice also offers tiny.en, small.en, small and medium | On your PC, offline |
 | Text to speech, natural | **Microsoft Edge neural voices** via `edge-tts`. Default `en-GB-RyanNeural`, 16 voices to choose from | Microsoft's speech service (cloud) |
 | Text to speech, offline fallback | **Windows System.Speech** voices built into Windows | On your PC |
@@ -94,13 +94,17 @@ sequenceDiagram
 
 - `LocalAgent` has the same shape as `Agent`, so the task manager runs either one. It reuses the same `Executor`,
   mouse and keyboard code, safety modes and turn-taking.
-- It calls Ollama's native `POST /api/chat` with the screenshot as an image, one `computer_use` function tool
+- It talks to either **LM Studio** (OpenAI-compatible `POST /v1/chat/completions`, images as `image_url` data
+  URLs, tool results paired by `tool_call_id`) or **Ollama** (native `POST /api/chat`). The history is kept in one
+  format and converted for LM Studio when sent.
+- With Ollama it sends the screenshot as an image, one `computer_use` function tool
   (click, double/right click, move, type, key, scroll, drag, wait), `num_ctx` 8192 and `keep_alive` 15 minutes.
   It uses only the Python standard library for HTTP.
 - The model gives coordinates on a 0-1000 grid over the screenshot, which is what Qwen3-VL is trained on. Jarvis
   converts them to screen pixels.
 - Screenshots are shrunk to a 1024 px long edge, and only the newest one is kept in the conversation, so a 4B
-  model on an integrated GPU stays quick (about 10 to 30 seconds per step on a Radeon 880M).
+  model on an integrated GPU stays quick. On a Radeon 880M with Qwen3-VL 4B, a warm step takes about 2 seconds in
+  LM Studio (Vulkan) and about 3 seconds in Ollama; loading the model the first time adds 5 to 15 seconds.
 - **Fallback (`tasks.py`):** with Settings > AI > Use set to Auto, a Claude error that means Claude can't be used at
   all (out of credits, key refused, no connection) re-runs the task on the local model. The reply starts with a
   short note saying so, and Claude is skipped for 15 minutes. Picking a Claude model, or saving a new key, tries
@@ -126,7 +130,7 @@ sequenceDiagram
 | `jarvis/avatar.py` | The arc-reactor orb (idle, listening, working, speaking, alert states, task badge), the mic button beside it, and the speech bubble |
 | `jarvis/tasks.py` | `TaskManager`: up to 8 tasks at once, follow-ups, stop, error messages, and choosing Claude or the local model (with the out-of-credits fallback) |
 | `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
-| `jarvis/local_agent.py` | The same agent loop on a local vision model in Ollama |
+| `jarvis/local_agent.py` | The same agent loop on a local vision model in LM Studio or Ollama |
 | `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen |
 | `jarvis/inputs.py` | Win32 `SendInput`: pointer glide, clicks, drags, scroll, key combos, Unicode typing |
 | `jarvis/screen.py` | DPI awareness, `mss` screenshots, scaling geometry, and hiding windows from capture (`SetWindowDisplayAffinity`) |
