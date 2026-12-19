@@ -25,8 +25,12 @@ class Avatar:
         self.badge = 0
         self.flash_until = 0.0
         pad = 14
-        self.w = size + pad * 2
+        self.mic_r = max(13, int(size * 0.2))  # the mic button beside the orb
+        self.mic_w = self.mic_r * 2 + 10
+        self.w = size + pad * 2 + self.mic_w  # window width: mic button + orb
+        self.h = size + pad * 2
         self.pad = pad
+        self.listening = False
         win = self.win = tk.Toplevel(root)
         win.overrideredirect(True)
         win.attributes("-topmost", True)
@@ -35,14 +39,14 @@ class Avatar:
             win.attributes("-transparentcolor", KEY)
         except tk.TclError:
             pass
-        self.canvas = tk.Canvas(win, width=self.w, height=self.w, bg=KEY, highlightthickness=0, cursor="hand2")
+        self.canvas = tk.Canvas(win, width=self.w, height=self.h, bg=KEY, highlightthickness=0, cursor="hand2")
         self.canvas.pack()
-        win.geometry(f"{self.w}x{self.w}+{x}+{y}")
+        win.geometry(f"{self.w}x{self.h}+{x}+{y}")
         c = self.canvas
         c.bind("<ButtonPress-1>", self._press)
         c.bind("<B1-Motion>", self._drag)
         c.bind("<ButtonRelease-1>", self._release)
-        c.bind("<Double-Button-1>", lambda _e: app.on_avatar_double())
+        c.bind("<Double-Button-1>", lambda e: None if self.on_mic(e.x, e.y) else app.on_avatar_double())
         c.bind("<Button-3>", self._menu)
         self._drag_from = None
         self._moved = False
@@ -51,7 +55,15 @@ class Avatar:
         self._tick()
 
     # ------------------------------------------------------------------ interaction
+    def on_mic(self, x: float, y: float) -> bool:
+        mx, my = self.mic_center()
+        return (x - mx) ** 2 + (y - my) ** 2 <= (self.mic_r + 3) ** 2
+
+    def mic_center(self) -> tuple[float, float]:
+        return self.mic_r + 4, self.h - self.pad - self.mic_r
+
     def _press(self, e):
+        self._on_mic = self.on_mic(e.x, e.y)
         self._drag_from = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y(), e.x_root, e.y_root)
         self._moved = False
 
@@ -68,6 +80,8 @@ class Avatar:
     def _release(self, _e):
         if self._moved:
             self.app.save_avatar_position(self.win.winfo_x(), self.win.winfo_y())
+        elif getattr(self, "_on_mic", False):
+            self.app.on_avatar_mic()
         else:
             self.app.on_avatar_click()
         self._drag_from = None
@@ -108,7 +122,7 @@ class Avatar:
     def draw(self, t: float) -> None:
         p, c = self.p, self.canvas
         c.delete("all")
-        cx = cy = self.w / 2
+        cx, cy = self.mic_w + self.h / 2, self.h / 2
         R = self.size / 2
         state = self.state
         alert = time.monotonic() < self.flash_until
@@ -153,9 +167,65 @@ class Avatar:
         if state == "listening":
             rl = R * (0.82 + 0.12 * math.sin(t * 5))
             c.create_oval(cx - rl, cy - rl, cx + rl, cy + rl, outline=accent2, width=1)
+        self._draw_mic(t, base)
         # task badge
         if self.badge:
             br = max(9, self.size * 0.13)
             bx, by = cx + R * 0.72, cy - R * 0.72
             c.create_oval(bx - br, by - br, bx + br, by + br, fill=accent, outline=base, width=2)
             c.create_text(bx, by, text=str(self.badge), fill=p.on_accent, font=("Bahnschrift SemiBold", int(br)))
+
+    def _draw_mic(self, t: float, base: str) -> None:
+        p, c = self.p, self.canvas
+        mx, my = self.mic_center()
+        r = self.mic_r
+        on = self.listening
+        if on:
+            ring = r + 3 + min(6, self.level * 60)
+            c.create_oval(mx - ring, my - ring, mx + ring, my + ring, outline=p.danger, width=2)
+        c.create_oval(mx - r, my - r, mx + r, my + r, fill=p.danger if on else base,
+                      outline=p.danger if on else blend(base, p.accent, 0.6), width=2)
+        col = "#ffffff" if on else p.accent
+        k = r / 14
+        c.create_rectangle(mx - 3 * k, my - 7 * k, mx + 3 * k, my + 2 * k, fill=col, outline=col)
+        c.create_oval(mx - 3 * k, my - 9 * k, mx + 3 * k, my - 4 * k, fill=col, outline=col)
+        c.create_oval(mx - 3 * k, my - 1 * k, mx + 3 * k, my + 4 * k, fill=col, outline=col)
+        c.create_arc(mx - 7 * k, my - 6 * k, mx + 7 * k, my + 6 * k, start=200, extent=140, style="arc",
+                     outline=col, width=2)
+        c.create_line(mx, my + 6 * k, mx, my + 9 * k, fill=col, width=2)
+
+
+class Bubble:
+    """A small speech bubble beside the avatar: what Jarvis heard, what it's doing, what it answered."""
+
+    def __init__(self, root: tk.Tk, p: Palette, font_scale: float = 1.0):
+        self.p = p
+        w = self.win = tk.Toplevel(root)
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.configure(bg=p.border)
+        self.label = tk.Label(w, bg=p.surface, fg=p.fg, font=("Segoe UI", 10), justify="left", anchor="w",
+                              wraplength=int(320 * font_scale), padx=12, pady=8)
+        self.label.pack(padx=1, pady=1)
+        self.label.bind("<Button-1>", lambda _e: self.hide())
+        self._job = None
+        w.withdraw()
+
+    def show(self, text: str, anchor_xy: tuple[int, int], ms: int = 7000, color: str | None = None):
+        self.label.configure(text=text, fg=color or self.p.fg)
+        w = self.win
+        w.update_idletasks()
+        ax, ay = anchor_xy
+        bw, bh = w.winfo_reqwidth(), w.winfo_reqheight()
+        w.geometry(f"+{max(0, ax - bw - 8)}+{max(0, ay - bh - 6)}")
+        w.deiconify()
+        w.attributes("-topmost", True)
+        if self._job:
+            w.after_cancel(self._job)
+        self._job = w.after(ms, self.hide) if ms else None
+
+    def hide(self):
+        self.win.withdraw()
+
+    def destroy(self):
+        self.win.destroy()

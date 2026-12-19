@@ -13,6 +13,8 @@ but written from scratch, Windows-first, in plain Python with as few moving part
 - **Jarvis avatar.** A small animated arc-reactor orb floats on your desktop. It breathes when idle, follows your
   voice while listening, spins while working, pulses while speaking and shows a badge with the number of running
   tasks. Click it to open the panel, drag it anywhere, double-click to talk, right-click for a menu.
+  The small mic beside the orb lets you talk without opening the panel: click it, speak, click again
+  (or just stop talking). What Jarvis heard and its answer appear in a bubble above the orb.
 - **Panel.** A HUD-style chat panel with a transcript, a live task list, mode chips (Act, Confirm, Point) and a
   model picker. Drag it by the header; minimize it back to the avatar, or expand it for a bigger view.
 - **Hotkey.** Ctrl+Space (changeable) opens the panel and starts listening. Speak, or just type.

@@ -8,7 +8,7 @@ import time
 import tkinter as tk
 
 from . import APP_NAME
-from .avatar import Avatar
+from .avatar import Avatar, Bubble
 from .config import MODELS, Settings, get_api_key
 from .desktop import Desktop, bring_to_front, foreground_window
 from .hotkeys import EscWatcher, HotkeyThread
@@ -39,6 +39,16 @@ def hwnd_of(win: tk.Misc) -> int:
 
     win.update_idletasks()
     return ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+
+
+def virtual_screen() -> tuple[int, int, int, int]:
+    """Left, top, width and height of the whole desktop across all monitors."""
+    if sys.platform != "win32":
+        return 0, 0, 1920, 1080
+    import ctypes
+
+    m = ctypes.windll.user32.GetSystemMetrics
+    return m(76), m(77), m(78), m(79)
 
 
 def ex_style(hwnd: int, add: int = 0, remove: int = 0) -> None:
@@ -443,6 +453,7 @@ class JarvisApp:
         self.hotkey_thread: HotkeyThread | None = None
         self.tray = None
         self.avatar: Avatar | None = None
+        self.bubble: Bubble | None = None
         self.panel: Panel | None = None
         self.overlay = Overlay(self, self.screen.geometry)
         self.desktop.is_ours = self._is_ours
@@ -457,9 +468,20 @@ class JarvisApp:
         g = self.screen.geometry
         size = self.px(s.avatar_size)
         x, y = s.avatar_x, s.avatar_y
+        self.avatar = Avatar(self, self.root, self.p, size, max(0, x), max(0, y))
+        aw, ah = self.avatar.w, self.avatar.h
         if x < 0 or y < 0:
-            x, y = g.left + g.width - size - 60, g.top + g.height - size - 140
-        self.avatar = Avatar(self, self.root, self.p, size, x, y)
+            x, y = g.left + g.width - aw - self.px(24), g.top + g.height - ah - self.px(90)
+        else:  # keep a saved position on screen (the orb grew a mic, or a monitor went away)
+            vl, vt, vw, vh = virtual_screen()
+            x = min(max(x, vl), vl + vw - aw)
+            y = min(max(y, vt), vt + vh - ah)
+        self.avatar.win.geometry(f"+{x}+{y}")
+        self.avatar.listening = self.listening
+        # Clicking the orb or its mic must not take the keyboard from the app you're working in.
+        ex_style(hwnd_of(self.avatar.win), add=WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+        self.bubble = Bubble(self.root, self.p, self.dpi)
+        ex_style(hwnd_of(self.bubble.win), add=WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
         self.panel = Panel(self)
         self.overlay.win.update_idletasks()
         self.apply_capture()
@@ -471,6 +493,8 @@ class JarvisApp:
         visible = self.panel_visible()
         if self.avatar:
             self.avatar.destroy()
+        if self.bubble:
+            self.bubble.destroy()
         if self.panel:
             self.panel.win.destroy()
         self.p = palette(self.settings.theme, self.settings.appearance)
@@ -496,6 +520,8 @@ class JarvisApp:
             out.append(self.panel.hwnd)
         if self.avatar:
             out.append(hwnd_of(self.avatar.win))
+        if self.bubble:
+            out.append(hwnd_of(self.bubble.win))
         return [h for h in out if h]
 
     def apply_capture(self):
@@ -625,6 +651,10 @@ class JarvisApp:
         else:
             self.panel.add("jarvis", task.reply, tag)
         if task.status != "stopped":
+            text = f"{tag}  {task.reply}" if tag else task.reply
+            self.say_in_bubble(text, error=task.status == "failed",
+                               ms=min(20000, 6000 + 60 * len(task.reply)))
+        if task.status != "stopped":
             prefix = f"Task {task.id}. " if self.tasks.running_count() or len(self.tasks.running()) else ""
             self.speaker.say(prefix + task.reply)
         self.refresh()
@@ -681,6 +711,8 @@ class JarvisApp:
         if not self.panel_visible():
             self.panel_moved = False
             self.place_panel()
+        if self.bubble:
+            self.bubble.hide()
         self.panel.win.deiconify()
         self.panel.win.attributes("-topmost", True)
         self.panel.win.lift()
@@ -705,7 +737,34 @@ class JarvisApp:
     def on_avatar_double(self):
         self.show_panel(listen=True)
 
+    def on_avatar_mic(self):
+        """The mic beside the orb: talk to Jarvis without opening the panel. Click again to finish."""
+        if self.listening:
+            self.stop_listening(keep=True)
+            return
+        fg = foreground_window()
+        if fg and fg not in self.our_hwnds():
+            self.prev_foreground = fg
+        self.start_listening()
+
+    def say_in_bubble(self, text: str, error: bool = False, ms: int = 7000):
+        """Show a short message beside the avatar, only while the panel is closed."""
+        if not self.bubble or not self.avatar or self.panel_visible():
+            return
+        if len(text) > 400:
+            text = text[:400].rstrip() + "…"
+        a = self.avatar.win
+        self.bubble.show(text, (a.winfo_x() + self.avatar.w, a.winfo_y() + self.px(4)), ms=ms,
+                         color=self.p.danger if error else None)
+
+    def notify(self, text: str, error: bool = False):
+        """A system message: into the transcript, and beside the avatar when the panel is closed."""
+        self.panel.add("sys", text)
+        self.say_in_bubble(text, error=error)
+
     def on_avatar_moved(self):
+        if self.bubble:
+            self.bubble.hide()
         if self.panel_visible() and not self.panel_moved:
             self.place_panel()
 
@@ -733,16 +792,18 @@ class JarvisApp:
 
     def start_listening(self):
         if not self.settings.voice:
-            self.panel.add("sys", "Voice is off. Turn it on in Settings > Voice.")
+            self.notify("Voice is off. Turn it on in Settings > Voice.")
             return
         if self.voice.error:
-            self.panel.add("sys", self.voice.error)
+            self.notify(self.voice.error, error=True)
             return
         self.speaker.stop()
         self.listening = True
         self.rec_stop.clear()
         self._keep_audio = True
         self.panel.draw_mic(True)
+        self.avatar.listening = True
+        self.say_in_bubble("Listening…  click the mic again when you're done", ms=0)
         self.refresh()
         threading.Thread(target=self._listen_worker, daemon=True).start()
 
@@ -757,7 +818,7 @@ class JarvisApp:
             if not getattr(self, "_keep_audio", True):
                 self.post(self._listen_done, "", "")
                 return
-            self.post(lambda: self.panel.status.set("Transcribing…"))
+            self.post(self._transcribing)
             text = self.voice.transcribe(audio)
             self.post(self._listen_done, text, "" if text else "I didn't catch that. Try again, or type it.")
         except VoiceUnavailable as e:
@@ -765,6 +826,10 @@ class JarvisApp:
             self.post(self._listen_done, "", str(e))
         except Exception as e:
             self.post(self._listen_done, "", f"Voice error: {e}")
+
+    def _transcribing(self):
+        self.panel.status.set("Transcribing…")
+        self.say_in_bubble("Transcribing…", ms=0)
 
     def _level(self, lvl: float):
         if self.listening:
@@ -774,12 +839,17 @@ class JarvisApp:
     def _listen_done(self, text: str, message: str):
         self.listening = False
         self.avatar.level = 0
+        self.avatar.listening = False
         self.panel.draw_mic(False)
+        if self.bubble:
+            self.bubble.hide()
         if message:
-            self.panel.add("sys", message)
+            self.notify(message)
         self.refresh()
         if text:
             self.submit(text)
+            if self.tasks.running():
+                self.say_in_bubble(f"“{text.strip()}”\nOn it.", ms=6000)
 
     # ------------------------------------------------------------------ requests
     def submit(self, text: str):
@@ -792,7 +862,7 @@ class JarvisApp:
             self.panel.clear_text()
             return
         if not get_api_key() and not self.settings.demo:
-            self.panel.add("sys", "Add an Anthropic API key first (Settings > AI), or turn on Demo mode.")
+            self.notify("Add an Anthropic API key first (Settings > AI), or turn on Demo mode.", error=True)
             self.open_settings(tab="AI")
             return
         self.panel.clear_text()
@@ -800,7 +870,7 @@ class JarvisApp:
         for i, line in enumerate(lines):
             result = self.tasks.submit(line, fresh=i > 0)
             if isinstance(result, str):
-                self.panel.add("sys", result)
+                self.notify(result)
                 break
             started += 1
             self.panel.add("you", line if len(lines) == 1 and len(self.tasks.tasks) <= 1 else f"#{result.id}  {line}")
