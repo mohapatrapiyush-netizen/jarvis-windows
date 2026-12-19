@@ -10,17 +10,27 @@ but written from scratch, Windows-first, in plain Python with as few moving part
 
 ## What it does
 
-- **Hotkey bar.** Ctrl+Space opens a small floating bar and starts listening. Speak, or just type. Press the
-  shortcut again (or pause) to send. The bar and the pointer are hidden from Jarvis's own screenshots.
-- **Voice, offline.** Speech is transcribed on your PC with faster-whisper (`base.en` by default, about 150 MB,
-  downloaded once). Your voice never leaves the PC. Replies are read aloud with the built-in Windows voice.
-- **Sees and acts.** Each request sends a screenshot of your main screen to Claude Opus 5.5 using the computer use
-  toolset. Claude plans clicks, typing, scrolling and shortcuts; Jarvis performs them with the Win32 `SendInput`
-  API, DPI-aware, so it lands correctly on high-resolution and scaled displays.
-- **Shows where.** A blue ring flies to every spot before Jarvis clicks it.
-- **Three modes.** `act` does it. `confirm` asks before each set of clicks or typing. `point` never clicks or
-  types; it puts the pointer on the right thing and tells you what to do.
-- **Follow-ups.** For 3 minutes after a request you can say "now the second one". Say "new" to start over.
+- **Jarvis avatar.** A small animated arc-reactor orb floats on your desktop. It breathes when idle, follows your
+  voice while listening, spins while working, pulses while speaking and shows a badge with the number of running
+  tasks. Click it to open the panel, drag it anywhere, double-click to talk, right-click for a menu.
+- **Panel.** A HUD-style chat panel with a transcript, a live task list, mode chips (Act, Confirm, Point) and a
+  model picker. Drag it by the header; minimize it back to the avatar, or expand it for a bigger view.
+- **Hotkey.** Ctrl+Space (changeable) opens the panel and starts listening. Speak, or just type.
+- **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
+  running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
+  based on a screenshot that another task has since changed.
+- **Themes.** Six colour themes (Arc Reactor, Mark III, Vibranium, Emerald, Solar, Stealth), each in dark and
+  light, or follow Windows.
+- **Screen sharing.** By default Jarvis is invisible to Teams, Zoom, Meet and screen recorders. Turn on "Show
+  Jarvis in screen shares" to let viewers see it. Either way Jarvis hides itself from its own screenshots.
+- **Voice, offline in.** Speech is transcribed on your PC with faster-whisper. Your voice never leaves the PC.
+- **Natural voice out.** 16 Microsoft neural voices (Ryan, British, is the default "Jarvis" voice) with speed and
+  pitch, or the offline Windows voices.
+- **Personal.** Tell Jarvis your name and pick a personality: butler, friendly or concise.
+- **Models.** Opus 5.5 (default), Sonnet 5.5, Haiku 5.5, Fable 5.2 or Opus 5, plus effort and fast mode.
+- **Sees and acts.** Each step sends a screenshot of your main screen to Claude using the computer use toolset.
+  Jarvis performs the clicks and typing with the Win32 `SendInput` API, DPI-aware.
+- **Follow-ups.** For 3 minutes after a request you can say "now the second one". Type "new" to start over.
 
 ## Safety
 
@@ -58,20 +68,22 @@ One-off requests from a terminal, without the bar:
 
 Tray icon > Settings, or the gear on the bar. Stored in `%APPDATA%\Jarvis\config.json`.
 
-| Setting | Default | Notes |
-| --- | --- | --- |
-| Model | `claude-opus-5-5` | `claude-sonnet-5-5` is cheaper and faster |
-| Effort | `medium` | `low` is quicker for simple asks, `high` for long multi-step tasks |
-| Mode | `act` | `act`, `confirm` or `point` |
-| Shortcut | `ctrl+space` | e.g. `ctrl+alt+j` if another app uses Ctrl+Space |
-| Speech model | `base.en` | `tiny.en` is faster, `small.en` more accurate, `small` for other languages |
-| Fast mode | off | Opus 5.5 fast output at twice the price |
-| `screenshot_long_edge` | 1366 | in config.json; bigger reads small text better but costs more |
+| Tab | What you can change |
+| --- | --- |
+| General | your name, personality, mode, shortcut, follow-up window, start with Windows |
+| Appearance | theme, dark/light/system, avatar size, panel opacity, open expanded, show in screen shares |
+| Voice | microphone on/off, speech recognition model, read replies aloud, natural or Windows voice, voice, speed, pitch, preview |
+| AI | API key, model, effort, fast mode, tasks at once (1-8), max steps per task, screenshot detail, demo |
+| Privacy | what leaves your PC, open the data folder |
 
 ## What leaves your PC
 
 Only while a request runs: your request text and screenshots of your main screen go to Anthropic's API. Nothing is
-sent when you're not using it. Voice stays local.
+sent when you're not using it. Your voice stays local. With the natural voice on, the reply text (never your voice
+or screen) goes to Microsoft's speech service to be read aloud.
+
+**API key:** Jarvis needs a Claude Console API key, which starts with `sk-ant-api`. Create one at
+console.anthropic.com > API Keys. Keys from a claude.ai or Claude Code sign-in don't work here.
 
 ## Cost
 
@@ -91,7 +103,13 @@ jarvis/agent.py    the loop: screenshot -> Claude -> actions, safety checks, mod
 jarvis/inputs.py   mouse and keyboard via SendInput (Unicode typing, key-name mapping)
 jarvis/screen.py   DPI awareness, capture with mss, screenshot <-> screen coordinates
 jarvis/voice.py    microphone + end-of-speech detection + faster-whisper
-jarvis/ui.py       floating bar, pointer overlay, settings window, tray
+jarvis/ui.py       app wiring: panel, pointer overlay, tray, hotkey, voice
+jarvis/avatar.py   the animated arc-reactor avatar
+jarvis/settings_ui.py  tabbed settings window
+jarvis/theme.py    colour themes, dark and light
+jarvis/tasks.py    up to 8 tasks in parallel
+jarvis/desktop.py  the shared mouse/keyboard: turn-taking and stale-screen checks
+jarvis/speech.py   natural (neural) and Windows voices
 jarvis/hotkeys.py  global hotkey and Esc-twice stop
 tests/             unit tests (pytest), run on any OS
 ```

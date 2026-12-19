@@ -210,3 +210,66 @@ def test_fast_mode_sets_speed():
     client = ScriptClient([SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "hi"}])])
     Agent(Settings(fast_mode=True), FakeScreen(), ui=RecUI(), client=client).run("x")
     assert client.requests[0]["speed"] == "fast"
+
+
+def test_stale_screen_refuses_batch_and_parallel_prompt():
+    from jarvis.desktop import Desktop
+
+    d = Desktop()
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[tu(1, "left_click", coordinate=[5, 5])]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "ok"}]),
+    ])
+    a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client, desktop=d, parallel=lambda: True)
+    orig = client._create
+
+    def create(**kw):
+        d.version += 5  # another task acted while this one was thinking
+        return orig(**kw)
+
+    client.beta.messages.create = create
+    a.run("x")
+    res = a.messages[2]["content"][0]
+    assert res["is_error"] and "another Jarvis task" in res["content"]
+    assert "Other Jarvis tasks may be running" in client.requests[0]["system"]
+
+
+def test_task_manager_runs_tasks_in_parallel():
+    import time as _t
+
+    from jarvis.tasks import TaskManager
+
+    class App:
+        def __init__(self):
+            self.done = []
+
+        def point(self, *a):
+            pass
+
+        def confirm(self, *a):
+            return True
+
+        def task_done(self, t):
+            self.done.append(t.id)
+
+        def changed(self):
+            pass
+
+    app = App()
+    m = TaskManager(Settings(demo=True, max_parallel=3), FakeScreen(), app, client_factory=DemoClient)
+    ids = [m.submit(f"task {i}").id for i in range(3)]
+    assert isinstance(m.submit("one too many"), str) or len(app.done) > 0
+    for _ in range(100):
+        if len(app.done) == 3:
+            break
+        _t.sleep(0.05)
+    assert sorted(app.done) == ids
+    assert all(m.tasks[i].status == "done" for i in ids)
+
+
+def test_persona_and_name_in_prompt():
+    from jarvis.agent import build_system
+
+    s = Settings(user_name="Piyush", personality="butler")
+    text = build_system(s)
+    assert "Address the user as Piyush" in text and "butler" in text

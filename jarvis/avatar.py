@@ -1,0 +1,161 @@
+"""The Jarvis avatar: a small animated arc-reactor orb that floats on the desktop.
+
+States: idle (slow spin, breathing core), listening (core follows your voice), working (fast spin),
+speaking (core pulses), alert (red flash). Click to open the panel, drag to move, right-click for a menu,
+double-click to talk.
+"""
+from __future__ import annotations
+
+import math
+import time
+import tkinter as tk
+
+from .theme import Palette, blend
+
+KEY = "#010203"  # transparent colour
+
+
+class Avatar:
+    def __init__(self, app, root: tk.Tk, p: Palette, size: int, x: int, y: int):
+        self.app = app
+        self.p = p
+        self.size = size
+        self.state = "idle"
+        self.level = 0.0  # mic level 0..1
+        self.badge = 0
+        self.flash_until = 0.0
+        pad = 14
+        self.w = size + pad * 2
+        self.pad = pad
+        win = self.win = tk.Toplevel(root)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=KEY)
+        try:
+            win.attributes("-transparentcolor", KEY)
+        except tk.TclError:
+            pass
+        self.canvas = tk.Canvas(win, width=self.w, height=self.w, bg=KEY, highlightthickness=0, cursor="hand2")
+        self.canvas.pack()
+        win.geometry(f"{self.w}x{self.w}+{x}+{y}")
+        c = self.canvas
+        c.bind("<ButtonPress-1>", self._press)
+        c.bind("<B1-Motion>", self._drag)
+        c.bind("<ButtonRelease-1>", self._release)
+        c.bind("<Double-Button-1>", lambda _e: app.on_avatar_double())
+        c.bind("<Button-3>", self._menu)
+        self._drag_from = None
+        self._moved = False
+        self._t0 = time.monotonic()
+        self._alive = True
+        self._tick()
+
+    # ------------------------------------------------------------------ interaction
+    def _press(self, e):
+        self._drag_from = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y(), e.x_root, e.y_root)
+        self._moved = False
+
+    def _drag(self, e):
+        if not self._drag_from:
+            return
+        dx, dy, sx, sy = self._drag_from
+        if abs(e.x_root - sx) + abs(e.y_root - sy) > 4:
+            self._moved = True
+        if self._moved:
+            self.win.geometry(f"+{e.x_root - dx}+{e.y_root - dy}")
+            self.app.on_avatar_moved()
+
+    def _release(self, _e):
+        if self._moved:
+            self.app.save_avatar_position(self.win.winfo_x(), self.win.winfo_y())
+        else:
+            self.app.on_avatar_click()
+        self._drag_from = None
+
+    def _menu(self, e):
+        p = self.p
+        m = tk.Menu(self.win, tearoff=0, bg=p.surface, fg=p.fg, activebackground=p.accent,
+                    activeforeground=p.on_accent, bd=0)
+        m.add_command(label="Ask Jarvis", command=self.app.show_panel)
+        m.add_command(label="Talk", command=lambda: self.app.show_panel(listen=True))
+        m.add_command(label="Stop all tasks", command=self.app.stop_all)
+        m.add_command(label="New conversation", command=self.app.new_conversation)
+        m.add_separator()
+        m.add_command(label="Settings", command=self.app.open_settings)
+        m.add_command(label="Quit Jarvis", command=self.app.quit)
+        m.tk_popup(e.x_root, e.y_root)
+
+    # ------------------------------------------------------------------ drawing
+    def set_state(self, state: str) -> None:
+        self.state = state
+
+    def alert(self) -> None:
+        self.flash_until = time.monotonic() + 1.2
+
+    def destroy(self):
+        self._alive = False
+        self.win.destroy()
+
+    def _tick(self):
+        if not self._alive:
+            return
+        try:
+            self.draw(time.monotonic() - self._t0)
+        except tk.TclError:
+            return
+        self.win.after(33, self._tick)
+
+    def draw(self, t: float) -> None:
+        p, c = self.p, self.canvas
+        c.delete("all")
+        cx = cy = self.w / 2
+        R = self.size / 2
+        state = self.state
+        alert = time.monotonic() < self.flash_until
+        accent = p.danger if alert else p.accent
+        accent2 = p.danger if alert else p.accent2
+        base = p.bg if p.dark else p.surface
+        speed = {"idle": 25, "listening": 60, "working": 220, "speaking": 45}.get(state, 25)
+
+        # soft halo
+        halo = 0.18 + (0.12 * math.sin(t * 2.0) if state == "idle" else 0.25)
+        c.create_oval(cx - R - 6, cy - R - 6, cx + R + 6, cy + R + 6, outline=blend(base, accent, halo), width=4)
+        # body
+        c.create_oval(cx - R, cy - R, cx + R, cy + R, fill=base, outline=blend(base, accent, 0.45), width=2)
+        # outer rotating segments
+        r1 = R - 6
+        a0 = (t * speed) % 360
+        ext = 70 if state != "working" else 40 + 30 * (1 + math.sin(t * 6)) / 2
+        for k in range(3):
+            c.create_arc(cx - r1, cy - r1, cx + r1, cy + r1, start=a0 + k * 120, extent=ext, style="arc",
+                         outline=accent, width=3)
+        # counter-rotating tick ring
+        r2 = R * 0.66
+        b0 = (-t * speed * 0.6) % 360
+        for k in range(12):
+            c.create_arc(cx - r2, cy - r2, cx + r2, cy + r2, start=b0 + k * 30, extent=10, style="arc",
+                         outline=blend(base, accent2, 0.7), width=2)
+        # core
+        if state == "listening":
+            pulse = 0.55 + min(1.0, self.level * 8) * 0.45
+        elif state == "speaking":
+            pulse = 0.6 + 0.25 * abs(math.sin(t * 9)) + 0.1 * abs(math.sin(t * 23))
+        elif state == "working":
+            pulse = 0.6 + 0.08 * math.sin(t * 8)
+        else:
+            pulse = 0.55 + 0.06 * math.sin(t * 2.2)
+        rc = R * 0.42 * pulse / 0.6
+        for frac, mix in ((1.0, 0.22), (0.78, 0.45), (0.55, 0.75), (0.32, 1.0)):
+            rr = rc * frac
+            col = blend(base, accent2 if frac < 0.6 else accent, mix)
+            c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=col, outline="")
+        # listening ring
+        if state == "listening":
+            rl = R * (0.82 + 0.12 * math.sin(t * 5))
+            c.create_oval(cx - rl, cy - rl, cx + rl, cy + rl, outline=accent2, width=1)
+        # task badge
+        if self.badge:
+            br = max(9, self.size * 0.13)
+            bx, by = cx + R * 0.72, cy - R * 0.72
+            c.create_oval(bx - br, by - br, bx + br, by + br, fill=accent, outline=base, width=2)
+            c.create_text(bx, by, text=str(self.badge), fill=p.on_accent, font=("Bahnschrift SemiBold", int(br)))

@@ -74,6 +74,9 @@ class Screen:
         mon = self._mss.monitors[monitor_index]
         self.monitor = mon
         self.geometry = Geometry.fit(mon["left"], mon["top"], mon["width"], mon["height"], long_edge)
+        # Set by the UI when Jarvis is visible to screen capture, to hide it from its own screenshots.
+        self.before_grab = None
+        self.after_grab = None
 
     def grab(self, region: tuple[int, int, int, int] | None = None):
         """Full monitor (scaled to the screenshot size), or a region given in screenshot pixels
@@ -93,7 +96,13 @@ class Screen:
             box = {"left": px0, "top": py0, "width": w, "height": h}
             scale = min(g.shot_width / w, g.shot_height / h)
             target = (max(1, round(w * scale)), max(1, round(h * scale)))
-        raw = self._mss.grab(box)
+        if self.before_grab:
+            self.before_grab()
+        try:
+            raw = self._mss.grab(box)
+        finally:
+            if self.after_grab:
+                self.after_grab()
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         if img.size != target:
             img = img.resize(target, Image.LANCZOS)
@@ -109,11 +118,11 @@ def image_block(img) -> dict:
     }
 
 
-def exclude_from_capture(hwnd: int) -> bool:
-    """Hide one of our own windows from screenshots (Windows 10 2004+), so the model never sees the bar."""
-    if sys.platform != "win32":
+def exclude_from_capture(hwnd: int, exclude: bool = True) -> bool:
+    """Hide (or show) one of our windows in screenshots, screen shares and recordings (Windows 10 2004+)."""
+    if sys.platform != "win32" or not hwnd:
         return False
     import ctypes
 
-    WDA_EXCLUDEFROMCAPTURE = 0x11
-    return bool(ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+    WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x0, 0x11
+    return bool(ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if exclude else WDA_NONE))

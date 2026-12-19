@@ -21,6 +21,7 @@ if ($Exe) {
     & .venv\Scripts\python.exe -m pip install pyinstaller --quiet
     & .venv\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name Jarvis `
         --collect-all faster_whisper --collect-all ctranslate2 --collect-data tokenizers `
+        --collect-all edge_tts --collect-data certifi `
         --hidden-import pystray._win32 --hidden-import keyring.backends.Windows `
         jarvis_launcher.py
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }

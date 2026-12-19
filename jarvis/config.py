@@ -13,6 +13,15 @@ KEYRING_USER = "api-key"
 
 MODES = ("act", "confirm", "point")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODELS = {
+    "claude-opus-5-5": "Opus 5.5 (best balance)",
+    "claude-sonnet-5-5": "Sonnet 5.5 (faster, cheaper)",
+    "claude-haiku-5-5": "Haiku 5.5 (fastest, cheapest)",
+    "claude-fable-5-2": "Fable 5.2 (most capable, priciest)",
+    "claude-opus-5": "Opus 5",
+}
+FAST_MODE_MODELS = {"claude-opus-5-5", "claude-fable-5-2"}
+PERSONALITIES = ("butler", "friendly", "concise")
 
 
 def app_dir() -> Path:
@@ -24,21 +33,43 @@ def app_dir() -> Path:
 
 @dataclass
 class Settings:
+    # AI
     model: str = "claude-opus-5-5"
     effort: str = "medium"
     fast_mode: bool = False
     # act: do it. confirm: ask before each batch of actions. point: only show where, never click or type.
     mode: str = "act"
-    voice: bool = True
-    whisper_model: str = "base.en"
-    speak_replies: bool = True
-    hotkey: str = "ctrl+space"
+    max_turns: int = 40
+    max_parallel: int = 8
     # Long edge, in pixels, of the screenshot sent to the model.
     screenshot_long_edge: int = 1366
-    max_turns: int = 40
     # Keep the conversation for follow-ups ("now the second one") for this many seconds.
     follow_up_seconds: int = 180
     demo: bool = False
+    # Personal
+    user_name: str = ""
+    personality: str = "butler"
+    # Voice in
+    voice: bool = True
+    whisper_model: str = "base.en"
+    # Voice out
+    speak_replies: bool = True
+    tts_engine: str = "natural"  # natural (Microsoft neural voices, online) or windows (offline)
+    tts_voice: str = "en-GB-RyanNeural"
+    tts_rate: int = 0  # percent, -50..50
+    tts_pitch: int = 0  # Hz, -20..20
+    # Look and feel
+    theme: str = "Arc Reactor"
+    appearance: str = "dark"  # dark, light or system
+    avatar_size: int = 84
+    opacity: float = 0.97
+    show_in_screen_share: bool = False
+    avatar_x: int = -1
+    avatar_y: int = -1
+    panel_expanded: bool = False
+    # System
+    hotkey: str = "ctrl+space"
+    start_with_windows: bool = False
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -47,7 +78,7 @@ class Settings:
         s = cls()
         if path.exists():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
                 data = {}
             known = {f.name for f in fields(cls)}
@@ -62,8 +93,21 @@ class Settings:
             self.mode = "act"
         if self.effort not in EFFORTS:
             self.effort = "medium"
+        if self.personality not in PERSONALITIES:
+            self.personality = "butler"
+        if self.appearance not in ("dark", "light", "system"):
+            self.appearance = "dark"
+        if self.tts_engine not in ("natural", "windows"):
+            self.tts_engine = "natural"
         self.screenshot_long_edge = max(640, min(int(self.screenshot_long_edge), 1920))
         self.max_turns = max(1, min(int(self.max_turns), 200))
+        self.max_parallel = max(1, min(int(self.max_parallel), 8))
+        self.avatar_size = max(56, min(int(self.avatar_size), 160))
+        self.opacity = max(0.6, min(float(self.opacity), 1.0))
+        self.tts_rate = max(-50, min(int(self.tts_rate), 50))
+        self.tts_pitch = max(-20, min(int(self.tts_pitch), 20))
+        if self.fast_mode and self.model not in FAST_MODE_MODELS:
+            self.fast_mode = False
 
     def save(self, path: Path | None = None) -> None:
         path = path or app_dir() / "config.json"
