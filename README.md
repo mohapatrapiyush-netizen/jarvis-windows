@@ -8,6 +8,9 @@ Built after studying two open-source Skydive alternatives,
 [freefall](https://github.com/walidboulanouar/freefall) and [opensky](https://github.com/saadkamal/opensky),
 but written from scratch, Windows-first, in plain Python with as few moving parts as possible.
 
+For how Jarvis is built, which models it uses and where it keeps its data, see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## What it does
 
 - **Jarvis avatar.** A small animated arc-reactor orb floats on your desktop. It breathes when idle, follows your

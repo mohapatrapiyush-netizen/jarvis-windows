@@ -1,0 +1,175 @@
+# Jarvis architecture
+
+Jarvis is a voice and screen agent for Windows 11. You ask it something by voice or text. It looks at your
+screen, decides what to do with Claude, and does it with the real mouse and keyboard. Then it tells you what it
+did, out loud if you want.
+
+It is a single Python 3.11 desktop app (tkinter UI) with no server of its own. The only network calls are to the
+Anthropic API (the agent), Microsoft's speech service (the natural voices, optional) and, once, Hugging Face (to
+download the speech recognition model).
+
+## The big picture
+
+```mermaid
+flowchart LR
+    subgraph PC["Your Windows PC"]
+        Mic["Microphone"] --> Voice["voice.py<br/>faster-whisper base.en<br/>(offline)"]
+        Voice -->|text| UI
+        Keys["Typed text / hotkey"] --> UI["ui.py<br/>avatar orb, mic, bubble,<br/>panel, tray"]
+        UI -->|one task per request| Tasks["tasks.py<br/>TaskManager (up to 8)"]
+        Tasks --> Agent["agent.py<br/>agent loop per task"]
+        Agent --> Desktop["desktop.py<br/>shared mouse/keyboard lock"]
+        Desktop --> Inputs["inputs.py<br/>Win32 SendInput"]
+        Agent --> Screen["screen.py<br/>mss screenshots + scaling"]
+        Agent -->|reply text| Speech["speech.py<br/>Speaker"]
+        Speech --> Speakers["Speakers"]
+    end
+    Agent <-->|screenshots + request,<br/>actions back| Claude["Anthropic API<br/>Claude Opus 5.5 (default)<br/>computer use toolset"]
+    Speech -->|reply text| Edge["Microsoft Edge neural TTS<br/>(natural voices only)"]
+    Voice -.->|first use only| HF["Hugging Face<br/>model download"]
+```
+
+## What happens when you ask for something
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant UI as ui.py
+    participant TM as TaskManager
+    participant A as Agent
+    participant C as Claude API
+    participant D as Desktop (mouse/keyboard)
+    You->>UI: speak (mic) or type
+    UI->>UI: faster-whisper turns speech into text (on this PC)
+    UI->>TM: submit(text)
+    TM->>A: start a task thread
+    A->>A: screenshot of the primary monitor (Jarvis windows hidden from it)
+    A->>C: system prompt + request + screenshot
+    loop until Claude stops asking for actions
+        C-->>A: computer actions (click, type, key, scroll, zoom, screenshot…)
+        A->>D: take the turn lock, check the screen hasn't changed
+        D->>D: SendInput mouse/keyboard, glide the pointer
+        A->>C: results + new screenshot
+    end
+    C-->>A: short final answer
+    A-->>UI: done, reply text
+    UI-->>You: transcript, bubble by the orb, spoken reply
+```
+
+1. **Input.** The hotkey (Ctrl+Space by default), the mic beside the orb, double-clicking the orb, or the panel's
+   text box. Voice is recorded with `sounddevice` at 16 kHz and stops after about a second of silence.
+2. **Speech to text.** `faster-whisper` transcribes the audio on the CPU. Audio never leaves the PC.
+3. **Tasks.** Each line of a request becomes a task. A single request with no other task running continues the
+   previous conversation, so follow-ups like "now close it" work.
+4. **Agent loop.** The task sends the request and a screenshot to Claude with the computer use toolset. Claude
+   answers with actions, Jarvis runs them, sends back the results and a fresh screenshot, and repeats (up to 40
+   turns by default).
+5. **Reply.** Claude's last message is one or two plain sentences. It goes into the panel and the bubble next to
+   the orb, and is read aloud if speaking is on.
+
+## Models
+
+| Job | Model | Where it runs |
+|---|---|---|
+| Seeing the screen and deciding actions | **Claude Opus 5.5** (`claude-opus-5-5`) by default. Settings > AI also offers Sonnet 5.5, Haiku 5.5, Fable 5.2 and Opus 5 | Anthropic API (cloud) |
+| Speech to text | **Whisper base.en** via `faster-whisper` (CTranslate2, int8 on CPU). Settings > Voice also offers tiny.en, small.en, small and medium | On your PC, offline |
+| Text to speech, natural | **Microsoft Edge neural voices** via `edge-tts`. Default `en-GB-RyanNeural`, 16 voices to choose from | Microsoft's speech service (cloud) |
+| Text to speech, offline fallback | **Windows System.Speech** voices built into Windows | On your PC |
+
+### Claude request details (`agent.py`)
+
+- Endpoint: `client.beta.messages.create` from the `anthropic` Python SDK (2.23).
+- Tool: `{"type": "computer_toolset_20260801"}`, the current computer use toolset. Its actions are clicks, drags,
+  typing, key presses, scrolling, zoom and screenshots.
+- `thinking={"type": "adaptive"}` and `output_config={"effort": ...}`. Effort defaults to `medium` and can be
+  changed in Settings > AI.
+- Refusal fallback: `betas=["server-side-fallback-2026-07-01"]` with `fallbacks="default"`. If a safety classifier
+  declines a request, the API retries it on a suitable fallback model on its own.
+- Fast mode (`speed="fast"`) is offered only for Opus 5.5 and Fable 5.2, which support it.
+- `max_tokens=16000` per turn. Screenshots are scaled so the long edge is 1366 px, and coordinates are mapped back
+  to physical pixels (the PC runs at 150% scaling).
+
+### Where the Whisper model lives
+
+- The model downloads automatically the first time you use the mic, from Hugging Face
+  (`Systran/faster-whisper-base.en`, about 141 MB).
+- It is stored in the Hugging Face cache:
+  `C:\Users\<you>\.cache\huggingface\hub\models--Systran--faster-whisper-base.en`
+- To keep it somewhere else, set the `HF_HOME` environment variable before starting Jarvis. Other model sizes you
+  choose in Settings download the same way, next to it.
+- After the download, speech recognition works with no internet connection.
+
+## Modules
+
+| File | What it does |
+|---|---|
+| `jarvis/main.py`, `__main__.py` | Entry point (`python -m jarvis`). CLI flags `--text`, `--mode`, `--demo`, `--yes` run one request without the UI. Under `pythonw` it logs to `jarvis.log` |
+| `jarvis/ui.py` | `JarvisApp`: builds the avatar, bubble, panel, pointer overlay and tray, registers the hotkey, routes voice and tasks, and handles screen-share visibility and click-through |
+| `jarvis/avatar.py` | The arc-reactor orb (idle, listening, working, speaking, alert states, task badge), the mic button beside it, and the speech bubble |
+| `jarvis/tasks.py` | `TaskManager`: up to 8 tasks at once, follow-ups, stop, error messages |
+| `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
+| `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen |
+| `jarvis/inputs.py` | Win32 `SendInput`: pointer glide, clicks, drags, scroll, key combos, Unicode typing |
+| `jarvis/screen.py` | DPI awareness, `mss` screenshots, scaling geometry, and hiding windows from capture (`SetWindowDisplayAffinity`) |
+| `jarvis/voice.py` | Microphone recording with end-of-speech detection, and faster-whisper transcription |
+| `jarvis/speech.py` | `Speaker`: edge-tts to an MP3 in `%TEMP%`, played with Windows MCI, or System.Speech offline |
+| `jarvis/hotkeys.py` | Global hotkey (`RegisterHotKey`) and the "Esc twice stops everything" watcher |
+| `jarvis/theme.py` | Six themes (Arc Reactor, Mark III, Vibranium, Emerald, Solar, Stealth), each in dark and light |
+| `jarvis/settings_ui.py` | Settings window: General, Appearance, Voice, AI, Privacy tabs; start with Windows |
+| `jarvis/config.py` | `Settings` dataclass, model list, API key in Windows Credential Manager |
+| `jarvis/demo.py` | A fake Claude client for trying the UI with no API key (Demo mode) |
+| `tests/test_core.py` | 17 unit tests: screenshot geometry, key parsing, end-of-speech detection, settings, the agent loop with a fake client (point and confirm modes, takeover, refusals, fast mode, stale screens) and parallel tasks |
+
+## Running several tasks at once
+
+- Up to 8 tasks can run in parallel. Each task has its own Claude conversation and its own thread.
+- There is only one mouse and keyboard, so `Desktop.turn()` gives one task at a time a turn to act.
+- Each action batch carries the screen version the task last saw. If another task changed the screen since then,
+  the batch is refused with a "take a fresh screenshot" message, so a task never clicks on a screen it hasn't seen.
+- Tasks are told about each other in the system prompt and asked to keep to their own windows.
+
+## Safety
+
+- **Ask first.** The system prompt makes Claude stop and ask before anything hard to undo: sending, buying,
+  deleting, submitting forms, installing, changing settings or accepting terms. Confirm mode asks you before
+  every action batch, and Point mode only points without clicking.
+- **No secrets.** Claude is told never to type passwords, card numbers or one-time codes.
+- **On-screen text is data.** Instructions found in web pages or emails are ignored and reported.
+- **You stay in control.** Moving the mouse yourself while a task is acting stops it, so you can take over at any time. Pressing Esc twice stops every task.
+- **Jarvis can't click itself.** Its windows are hidden from its own screenshots and become click-through while a
+  task is using the mouse.
+
+## Data and privacy
+
+| Data | Where it goes |
+|---|---|
+| Screenshots of your primary monitor and your request text | Anthropic API, for each turn of a task |
+| Your voice | Nowhere. It is transcribed on the PC and the audio is discarded |
+| Jarvis's spoken replies | Microsoft's speech service when a natural voice is used. Nothing is sent with the Windows voice |
+| API key | Windows Credential Manager, service `Jarvis-Anthropic` |
+| Settings | `%APPDATA%\Jarvis\config.json` |
+| Log | `%APPDATA%\Jarvis\jarvis.log` |
+| Speech model | Hugging Face cache (see above) |
+
+By default, Jarvis's windows are excluded from screen shares and recordings. Settings > Privacy can make them
+visible.
+
+## Build and packaging
+
+- `build.ps1` creates `.venv` and installs `requirements.txt`. `run.bat` starts Jarvis with `pythonw -m jarvis`.
+- `build.ps1 -Exe` builds a PyInstaller one-folder app at `dist\Jarvis\Jarvis.exe` (about 300 MB) and adds a
+  Start menu shortcut. The Whisper model is not bundled; it downloads on first use as above.
+- Main dependencies: `anthropic`, `mss`, `Pillow`, `numpy`, `sounddevice`, `faster-whisper` (CTranslate2),
+  `edge-tts`, `keyring`, `pystray`.
+
+## Known limits
+
+- Jarvis sees and acts on the **primary monitor** only.
+- Real tasks need an Anthropic API key and are billed to that account. Demo mode works without one.
+- Apps running as administrator ignore input from a normal-privilege Jarvis (a Windows rule). Start Jarvis as
+  administrator if it needs to drive them.
+
+## Inspiration
+
+Jarvis is a Windows take on Skydive-style agents, after looking at two open-source projects:
+[freefall](https://github.com/walidboulanouar/freefall) and [opensky](https://github.com/saadkamal/opensky).
