@@ -1,0 +1,8 @@
+anthropic>=2.23.0
+mss>=9.0
+Pillow>=10.0
+keyring>=25.0
+pystray>=0.19
+sounddevice>=0.4.6
+numpy>=1.26
+faster-whisper>=1.0

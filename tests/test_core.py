@@ -1,0 +1,212 @@
+import threading
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from jarvis import agent as agent_mod
+from jarvis import inputs
+from jarvis.agent import NOT_EXECUTED, Agent, Executor
+from jarvis.config import Settings
+from jarvis.demo import DemoClient
+from jarvis.hotkeys import parse_hotkey
+from jarvis.screen import Geometry
+from jarvis.voice import end_of_speech
+
+
+class FakeScreen:
+    def __init__(self, w=2880, h=1800, long_edge=1366):
+        self.geometry = Geometry.fit(0, 0, w, h, long_edge)
+        self.grabs = []
+
+    def grab(self, region=None):
+        self.grabs.append(region)
+        g = self.geometry
+        return Image.new("RGB", (g.shot_width, g.shot_height))
+
+
+class RecUI:
+    def __init__(self, allow=True):
+        self.points, self.statuses, self.allow, self.asked = [], [], allow, []
+
+    def status(self, t):
+        self.statuses.append(t)
+
+    def point(self, x, y, label):
+        self.points.append((x, y, label))
+
+    def confirm(self, summary):
+        self.asked.append(summary)
+        return self.allow
+
+
+def test_geometry_scales_hidpi_screen():
+    g = Geometry.fit(0, 0, 2880, 1800, 1366)
+    assert (g.shot_width, g.shot_height) == (1366, 854)
+    assert g.to_screen(683, 427) == (1440, 900)
+    assert g.to_screen(5000, -3) == (2878, 0)  # clamped
+    assert g.to_shot(1440, 900) == (683, 427)
+
+
+def test_geometry_never_upscales_and_handles_offset_monitor():
+    g = Geometry.fit(-1920, 0, 1280, 720, 1366)
+    assert (g.shot_width, g.shot_height) == (1280, 720)
+    assert g.to_screen(10, 10) == (-1910, 10)
+
+
+def test_parse_combo():
+    assert inputs.parse_combo("ctrl+s") == [0x11, ord("S")]
+    assert inputs.parse_combo("Return") == [0x0D]
+    assert inputs.parse_combo("super") == [0x5B]
+    assert inputs.parse_combo("alt+Tab") == [0x12, 0x09]
+    assert inputs.parse_combo("ctrl+shift+Page_Down") == [0x11, 0x10, 0x22]
+    assert inputs.parse_combo("F5") == [0x74]
+    with pytest.raises(ValueError):
+        inputs.parse_combo("hyperdrive")
+
+
+def test_click_modifiers_must_be_modifiers():
+    assert inputs.modifiers_from_text("ctrl+shift") == [0x11, 0x10]
+    assert inputs.modifiers_from_text(None) == []
+    with pytest.raises(ValueError):
+        inputs.modifiers_from_text("ctrl+a")
+
+
+def test_hotkey_parse():
+    assert parse_hotkey("ctrl+space") == (0x2, 0x20)
+    assert parse_hotkey("ctrl+alt+j") == (0x3, ord("J"))
+
+
+def test_end_of_speech():
+    quiet, loud = 0.002, 0.1
+    assert end_of_speech([quiet] * 50, 0.03, quiet) == (False, False)
+    assert end_of_speech([loud] * 10 + [quiet] * 10, 0.03, quiet) == (True, False)
+    assert end_of_speech([loud] * 10 + [quiet] * 40, 0.03, quiet) == (True, True)
+
+
+def test_settings_roundtrip(tmp_path):
+    p = tmp_path / "c.json"
+    s = Settings(mode="bogus", effort="high", screenshot_long_edge=99999)
+    s.validate()
+    assert s.mode == "act" and s.screenshot_long_edge == 1920
+    s.save(p)
+    assert Settings.load(p).effort == "high"
+
+
+def test_demo_run_points_at_center_without_clicking():
+    screen, ui = FakeScreen(), RecUI()
+    a = Agent(Settings(demo=True), screen, ui=ui, client=DemoClient())
+    r = a.run("hello")
+    assert r.ok and "middle" in r.text
+    assert ui.points and ui.points[0][:2] == (1440, 900)
+    assert len(screen.grabs) == 2  # the first screenshot plus the one Claude asked for
+    roles = [m["role"] for m in a.messages]
+    assert roles == ["user", "assistant", "user", "assistant"]
+    tr = a.messages[2]["content"]
+    assert all(b["toolset_name"] == "computer" for b in tr)
+    assert tr[1]["content"][0]["type"] == "image"
+
+
+class ScriptClient:
+    """Returns the scripted responses in order and records each request."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.requests = []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+    def _create(self, **kw):
+        self.requests.append(kw)
+        return self.responses.pop(0)
+
+
+def tu(i, name, **inp):
+    return {"type": "tool_use", "id": f"t{i}", "name": name, "toolset_name": "computer", "input": inp}
+
+
+def test_failure_skips_rest_of_batch_and_request_shape(monkeypatch):
+    clicks = []
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: clicks.append(a))
+    monkeypatch.setattr(inputs, "glide_to", lambda x, y, d=0.12: inputs.move_to(x, y))
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[
+            tu(1, "left_click", coordinate=[100, 100]),
+            tu(2, "key", text="nonsensekey"),
+            tu(3, "type", text="hi"),
+        ]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "Done it."}]),
+    ])
+    a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    r = a.run("click it")
+    assert r.text == "Done it." and len(clicks) == 1
+    results = a.messages[2]["content"]
+    assert results[0].get("is_error") is None
+    assert results[1]["is_error"] and "Unknown key" in results[1]["content"]
+    assert results[2]["content"] == NOT_EXECUTED
+    req = client.requests[0]
+    assert req["model"] == "claude-opus-5-5"
+    assert req["tools"] == [{"type": "computer_toolset_20260801"}]
+    assert req["thinking"] == {"type": "adaptive"} and req["output_config"] == {"effort": "medium"}
+    assert req["fallbacks"] == "default"
+    assert "speed" not in req
+
+
+def test_point_mode_blocks_clicks():
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[tu(1, "left_click", coordinate=[1, 1])]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "It's there."}]),
+    ])
+    a = Agent(Settings(mode="point"), FakeScreen(), ui=RecUI(), client=client)
+    a.run("where is wifi")
+    res = a.messages[2]["content"][0]
+    assert res["is_error"] and "Point mode" in res["content"]
+    assert "Point mode is on" in client.requests[0]["system"]
+
+
+def test_confirm_mode_declined_runs_nothing(monkeypatch):
+    called = []
+    monkeypatch.setattr(inputs, "type_text", lambda *a, **k: called.append(a))
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[tu(1, "type", text="hello")]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "OK, I won't."}]),
+    ])
+    ui = RecUI(allow=False)
+    a = Agent(Settings(mode="confirm"), FakeScreen(), ui=ui, client=client)
+    a.run("type hello")
+    assert ui.asked == ['type "hello"'] and not called
+
+
+def test_takeover_stops_and_closes_open_calls(monkeypatch):
+    monkeypatch.setattr(inputs, "glide_to", lambda x, y, d=0.12: inputs.move_to(x, y))
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: None)
+
+    def user_moves_mouse(*a, **k):
+        inputs.move_to(2000, 1500)  # the person grabs the mouse
+
+    monkeypatch.setattr(inputs, "type_text", user_moves_mouse)
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[
+            tu(1, "left_click", coordinate=[10, 10]), tu(2, "type", text="x"), tu(3, "key", text="Return")]),
+    ])
+    a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    r = a.run("go")
+    assert not r.ok and "moved the mouse" in r.text
+    assert a.messages[-1]["role"] == "user"
+    assert len(a.messages[-1]["content"]) == 3
+    # A follow-up merges into that user turn instead of adding a second one.
+    client.responses.append(SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "ok"}]))
+    a.run("carry on")
+    assert [m["role"] for m in a.messages] == ["user", "assistant", "user", "assistant"]
+
+
+def test_refusal_resets_conversation():
+    client = ScriptClient([SimpleNamespace(stop_reason="refusal", content=[])])
+    a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    r = a.run("x")
+    assert not r.ok and a.messages == []
+
+
+def test_fast_mode_sets_speed():
+    client = ScriptClient([SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "hi"}])])
+    Agent(Settings(fast_mode=True), FakeScreen(), ui=RecUI(), client=client).run("x")
+    assert client.requests[0]["speed"] == "fast"
