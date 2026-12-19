@@ -48,6 +48,11 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 
 ## Install and run
 
+**Just want to use it?** Download the zip from the Releases page and follow
+[docs/INSTALL.md](docs/INSTALL.md). No Python needed.
+
+To run from source:
+
 Needs Windows 10 (2004+) or 11 and Python 3.11 or 3.12.
 
 ```powershell

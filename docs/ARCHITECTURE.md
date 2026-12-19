@@ -151,7 +151,7 @@ sequenceDiagram
 | Log | `%APPDATA%\Jarvis\jarvis.log` |
 | Speech model | Hugging Face cache (see above) |
 
-By default, Jarvis's windows are excluded from screen shares and recordings. Settings > Privacy can make them
+By default, Jarvis's windows are excluded from screen shares and recordings. Settings > Appearance can make them
 visible.
 
 ## Build and packaging
