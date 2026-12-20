@@ -542,3 +542,52 @@ def test_repeater_interval_and_stop():
     assert len(started) == 1 and r.next_at > _t.monotonic() + 590  # not due again for ten minutes
     assert "next in" in r.status(False)
     assert rep.stop_all() == 1 and not rep.active()
+
+
+def test_steering_reaches_claude_at_next_step(no_real_input):
+    import copy
+
+    class Steered(ScriptClient):
+        def _create(self, **kw):
+            self.requests.append(copy.deepcopy(kw["messages"]))
+            if len(self.requests) == 1:
+                agent.steer("use Chrome instead")  # the person types while the model is thinking
+            return self.responses.pop(0)
+
+    client = Steered([
+        SimpleNamespace(stop_reason="tool_use", content=[tu(1, "left_click", coordinate=[10, 10])]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "Opened Chrome."}]),
+    ])
+    agent = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    r = agent.run("open a browser")
+    assert r.text == "Opened Chrome."
+    last_user = client.requests[1][-1]
+    assert last_user["role"] == "user"
+    assert any(b.get("type") == "text" and "use Chrome instead" in b["text"] for b in last_user["content"])
+    assert agent.take_steer() == ""  # used once, not repeated
+
+
+def test_steering_reaches_local_model(no_real_input):
+    from jarvis.local_agent import LocalAgent
+
+    http = FakeOllama([{"content": "", "tool_calls": [click_call(500, 500)]}, {"content": "Done."},
+                       {"content": "Done, in Chrome."}])
+    a = LocalAgent(Settings(), FakeScreen(), ui=RecUI(), http=http)
+    a.steer("use Chrome instead")
+    a.run("open a browser")
+    assert "use Chrome instead" in http.bodies[0]["messages"][-1]["content"]
+
+
+def test_task_manager_steer_and_stop_words():
+    from jarvis.tasks import TaskManager
+    from jarvis.tasks import STOP_WORDS
+
+    class App:
+        def point(self, *a): pass
+        def confirm(self, *a): return True
+        def task_done(self, t): pass
+        def changed(self): pass
+
+    m = TaskManager(Settings(demo=True), FakeScreen(), App(), client_factory=DemoClient)
+    assert m.steer(99, "x") is False  # nothing to steer
+    assert "stop" in STOP_WORDS and "cancel" in STOP_WORDS

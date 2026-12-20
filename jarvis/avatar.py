@@ -206,13 +206,29 @@ class Bubble:
         w.configure(bg=p.border)
         self.label = tk.Label(w, bg=p.surface, fg=p.fg, font=("Segoe UI", 10), justify="left", anchor="w",
                               wraplength=int(320 * font_scale), padx=12, pady=8)
-        self.label.pack(padx=1, pady=1)
+        self.label.pack(padx=1, pady=(1, 0), fill="x")
         self.label.bind("<Button-1>", lambda _e: self.hide())
+        self.stop_btn = tk.Label(w, text="■  Stop", bg=p.danger, fg="#ffffff", font=("Segoe UI Semibold", 10),
+                                 cursor="hand2", padx=12, pady=4)
+        self._on_stop = None
+        self.stop_btn.bind("<Button-1>", lambda _e: self._stop())
         self._job = None
         w.withdraw()
 
-    def show(self, text: str, anchor_xy: tuple[int, int], ms: int = 7000, color: str | None = None):
+    def _stop(self):
+        if self._on_stop:
+            self._on_stop()
+        self.hide()
+
+    def show(self, text: str, anchor_xy: tuple[int, int], ms: int = 7000, color: str | None = None, on_stop=None):
         self.label.configure(text=text, fg=color or self.p.fg)
+        self._on_stop = on_stop
+        if on_stop:
+            self.label.pack_configure(pady=(1, 0))
+            self.stop_btn.pack(fill="x", padx=1, pady=(0, 1))
+        else:
+            self.stop_btn.pack_forget()
+            self.label.pack_configure(pady=1)
         w = self.win
         w.update_idletasks()
         ax, ay = anchor_xy

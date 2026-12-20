@@ -267,6 +267,8 @@ class Agent:
         self.messages: list[dict] = []
         self.last_activity = 0.0
         self.screenshots_in_context = 0
+        self._steer: list[str] = []
+        self._steer_lock = threading.Lock()
 
     @property
     def client(self):
@@ -288,6 +290,19 @@ class Agent:
 
     def reset_client(self) -> None:
         self._client = None
+
+    # -- steering: messages from the user while the task runs, used at the next step
+    def steer(self, text: str) -> None:
+        with self._steer_lock:
+            self._steer.append(text.strip())
+
+    def take_steer(self) -> str:
+        with self._steer_lock:
+            notes, self._steer = self._steer, []
+        if not notes:
+            return ""
+        return ("Update from the user while you were working (follow it; it overrides the earlier request "
+                "where they differ): " + " / ".join(notes))
 
     def new_conversation(self) -> None:
         self.messages = []
@@ -339,6 +354,10 @@ class Agent:
                 if self.executor.stopped():
                     raise Stopped("Stopped.")
                 self.ui.status("Thinking…" if turn == 1 else f"Step {turn} · checking the screen…")
+                note = self.take_steer()
+                if note and self.messages and self.messages[-1]["role"] == "user":
+                    self.messages[-1]["content"] = [*self.messages[-1]["content"], {"type": "text", "text": note}]
+                    self.ui.status(f"Step {turn} · taking your update into account…")
                 response = self.request()
                 self.last_activity = time.monotonic()
                 self.messages.append({"role": "assistant", "content": response.content})

@@ -12,6 +12,8 @@ from .config import Settings, get_api_key
 from .desktop import Desktop
 from .local_agent import LocalAgent, LocalUnavailable
 
+STOP_WORDS = {"stop", "stop it", "stop that", "stop now", "stop everything", "stop all", "stop all tasks",
+              "cancel", "cancel it", "cancel that", "abort", "halt", "enough"}
 CLAUDE_RETRY_AFTER = 15 * 60  # after Claude fails for billing or sign-in, use the local model this long
 
 
@@ -183,6 +185,16 @@ class TaskManager:
             self._last_agent = task.agent
         self.app.task_done(task)
         self.on_change()
+
+    def steer(self, task_id: int, text: str) -> bool:
+        """Give a running task new guidance; it uses it at its next step. False if it isn't running any more."""
+        t = self.tasks.get(task_id)
+        if not t or t.status != "running":
+            return False
+        t.agent.steer(text)
+        t.detail = "Got your update, using it at the next step…"
+        self.on_change()
+        return True
 
     def stop(self, task_id: int) -> None:
         t = self.tasks.get(task_id)

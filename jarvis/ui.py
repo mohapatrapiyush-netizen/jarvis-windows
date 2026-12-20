@@ -16,7 +16,7 @@ from .hotkeys import EscWatcher, HotkeyThread
 from .screen import Screen, exclude_from_capture
 from .settings_ui import SettingsWindow, set_start_with_windows
 from .speech import Speaker
-from .tasks import Task, TaskManager
+from .tasks import STOP_WORDS, Task, TaskManager
 from .theme import BODY_FONT, HUD_FONT, SMALL_FONT, Palette, blend, palette
 from .voice import Voice, VoiceUnavailable
 
@@ -205,6 +205,11 @@ class Panel:
         self._button(row, "Allow  ⏎", lambda: app.answer_confirm(True), primary=True).pack(side="left")
         self._button(row, "Don't", lambda: app.answer_confirm(False)).pack(side="left", padx=8)
 
+        # steer bar: while tasks run, choose where what you type goes, and stop
+        self.target: int | None = None  # task id to steer, or None for a new task
+        self._target_auto = True  # follow the running task until the person picks
+        self.steer_bar = tk.Frame(w, bg=p.bg)
+
         # input
         box = self.input_box = tk.Frame(w, bg=p.surface, highlightthickness=1, highlightbackground=p.border)
         box.pack(fill="x", padx=14, pady=(10, 8))
@@ -289,7 +294,7 @@ class Panel:
     def _placeholder(self, show: bool):
         if show and not self.get_text():
             self.entry.delete("1.0", "end")
-            self.entry.insert("1.0", PLACEHOLDER)
+            self.entry.insert("1.0", self._placeholder_text())
             self.entry.configure(fg=self.p.muted)
             self._ph = True
         elif not show and self._ph:
@@ -323,8 +328,55 @@ class Panel:
     def _enter(self, _e):
         text = self.get_text()
         if text:
-            self.app.submit(text)
+            self.app.submit(text, target=self.target)
         return "break"
+
+    def set_target(self, task_id: int | None, auto: bool = False):
+        self.target = task_id
+        self._target_auto = auto
+        self.render_steer(self.app.tasks.running())
+        self._refresh_placeholder()
+
+    def _placeholder_text(self) -> str:
+        if self.target is not None:
+            return f"Steer task #{self.target}…   e.g. “use Chrome instead” or “skip that step”"
+        return PLACEHOLDER
+
+    def _refresh_placeholder(self):
+        if self._ph:
+            self.entry.delete("1.0", "end")
+            self.entry.insert("1.0", self._placeholder_text())
+
+    def render_steer(self, running: list[Task]):
+        """The 'Send to' chips and the Stop button, shown only while something runs."""
+        p, bar = self.p, self.steer_bar
+        ids = [t.id for t in running]
+        before = self.target
+        if self._target_auto or (self.target is not None and self.target not in ids):
+            self.target = ids[0] if len(ids) == 1 else None
+            self._target_auto = True
+        if self.target != before:
+            self._refresh_placeholder()  # keep the hint in the box in step with where text goes
+        for child in bar.winfo_children():
+            child.destroy()
+        if not running:
+            bar.pack_forget()
+            return
+        if not bar.winfo_ismapped():
+            bar.pack(fill="x", padx=14, pady=(8, 0), before=self.input_box)
+        tk.Label(bar, text="SEND TO", bg=p.bg, fg=p.muted, font=("Bahnschrift", 9)).pack(side="left", padx=(0, 6))
+        options = [(t.id, f"✎ Steer #{t.id}" if len(running) > 1 else "✎ Steer this task") for t in running[:4]]
+        options.append((None, "+ New task"))
+        for tid, label in options:
+            on = tid == self.target
+            chip = tk.Label(bar, text=label, font=SMALL_FONT, padx=8, pady=2, cursor="hand2",
+                            bg=p.accent if on else p.surface2, fg=p.on_accent if on else p.muted)
+            chip.pack(side="left", padx=(0, 4))
+            chip.bind("<Button-1>", lambda _e, i=tid: self.set_target(i))
+        stop = tk.Label(bar, text="■ Stop" if len(running) == 1 else "■ Stop all", font=SMALL_FONT, padx=10,
+                        pady=2, cursor="hand2", bg=p.danger, fg="#ffffff")
+        stop.pack(side="right")
+        stop.bind("<Button-1>", lambda _e: self.app.stop_all())
 
     def _model_menu(self, e):
         p, s = self.p, self.app.settings
@@ -439,10 +491,14 @@ class Panel:
             if sub:
                 tk.Label(info, text=sub[:90], bg=p.surface, fg=p.muted, font=SMALL_FONT, anchor="w").pack(fill="x")
             if t.status == "running":
-                x = tk.Label(row, text="■", bg=p.surface, fg=p.muted, font=("Segoe UI Symbol", 10), cursor="hand2",
+                x = tk.Label(row, text="■", bg=p.surface, fg=p.danger, font=("Segoe UI Symbol", 10), cursor="hand2",
                              padx=8)
                 x.pack(side="right")
                 x.bind("<Button-1>", lambda _e, i=t.id: self.app.tasks.stop(i))
+                st = tk.Label(row, text="✎", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 10), cursor="hand2",
+                              padx=4)
+                st.pack(side="right")
+                st.bind("<Button-1>", lambda _e, i=t.id: (self.set_target(i), self.entry.focus_set()))
 
     def show_confirm(self, text: str | None):
         if text:
@@ -687,6 +743,7 @@ class JarvisApp:
                     status = "Online · ready" if (get_api_key() or self.settings.demo) else "Add an API key in Settings"
             self.panel.status.set(status)
             self.panel.render_tasks(self.tasks.recent())
+            self.panel.render_steer(running)
             self.panel.refresh_footer()
             self.panel.apply_size()
             if self.panel_visible():
@@ -706,13 +763,13 @@ class JarvisApp:
             return  # let the answer that was just shown be read first
         if len(running) == 1:
             t = running[0]
-            text = f"Working on: {t.title}\n{t.progress}\nEsc twice to stop"
+            text = f"Working on: {t.title}\n{t.progress}\nTo steer it, click the mic and say what to change."
         else:
             lines = [f"#{t.id} {t.title[:30]}: {t.detail[:40] or 'starting'} ({t.elapsed}s)" for t in running[:4]]
             text = f"{len(running)} tasks running\n" + "\n".join(lines)
         if text != getattr(self, "_last_progress", ""):
             self._last_progress = text
-            self.say_in_bubble(text, ms=0)
+            self.say_in_bubble(text, ms=0, on_stop=self.stop_all)
 
     def _task_done(self, task: Task):
         tag = f"#{task.id}" if len(self.tasks.tasks) > 1 else None
@@ -820,7 +877,7 @@ class JarvisApp:
             self.prev_foreground = fg
         self.start_listening()
 
-    def say_in_bubble(self, text: str, error: bool = False, ms: int = 7000):
+    def say_in_bubble(self, text: str, error: bool = False, ms: int = 7000, on_stop=None):
         """Show a short message beside the avatar, only while the panel is closed."""
         if not self.bubble or not self.avatar or self.panel_visible():
             return
@@ -828,7 +885,7 @@ class JarvisApp:
             text = text[:400].rstrip() + "…"
         a = self.avatar.win
         self.bubble.show(text, (a.winfo_x() + self.avatar.w, a.winfo_y() + self.px(4)), ms=ms,
-                         color=self.p.danger if error else None)
+                         color=self.p.danger if error else None, on_stop=on_stop)
 
     def notify(self, text: str, error: bool = False):
         """A system message: into the transcript, and beside the avatar when the panel is closed."""
@@ -920,15 +977,28 @@ class JarvisApp:
             self.notify(message)
         self.refresh()
         if text:
-            self.submit(text)
+            self.submit(text, target=self.panel.target)
             self.refresh()
 
     # ------------------------------------------------------------------ requests
-    def submit(self, text: str):
+    def submit(self, text: str, target: int | None = None):
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         if not lines:
             return
         self.stop_listening(keep=False)
+        said = " ".join(text.lower().split()).strip(" .!")
+        if said in STOP_WORDS and (self.tasks.running() or self.repeater.active()):
+            self.panel.clear_text()
+            self.panel.add("you", text.strip())
+            self.stop_all()
+            self.notify("Stopped.")
+            return
+        if target is not None and self.tasks.steer(target, text.strip()):
+            self.panel.clear_text()
+            self.panel.add("you", f"✎ #{target}  {text.strip()}")
+            self.say_in_bubble(f"Got it, I'll use that at the next step:\n“{text.strip()}”", ms=5000)
+            self.refresh()
+            return
         if len(lines) == 1 and lines[0].lower() in ("new", "start over", "reset", "new chat"):
             self.new_conversation()
             self.panel.clear_text()

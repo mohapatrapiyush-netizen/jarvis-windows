@@ -159,6 +159,17 @@ sequenceDiagram
   the batch is refused with a "take a fresh screenshot" message, so a task never clicks on a screen it hasn't seen.
 - Tasks are told about each other in the system prompt and asked to keep to their own windows.
 
+## Steering and stopping
+
+- While tasks run, the panel shows a **Send to** row above the text box: **Steer this task** (or **Steer #N** with
+  several), **+ New task**, and a red **Stop** button. With one task running, what you type or say steers it by
+  default. The ✎ next to a task in the list picks it too.
+- `TaskManager.steer()` puts the text in the task's inbox (`Agent.steer` / `LocalAgent.steer`). Before its next
+  model call, the agent adds it to the latest user turn as "Update from the user while you were working…", so the
+  model sees it together with the newest screenshot. Nothing is lost if the model is mid-thought.
+- Stopping: the red Stop button (panel and bubble), ■ on a task, saying or typing "stop" / "cancel", Esc twice, or
+  moving the mouse while Jarvis acts. Stop all also ends repeats.
+
 ## Repeating tasks
 
 - `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"

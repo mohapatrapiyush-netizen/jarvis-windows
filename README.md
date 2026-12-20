@@ -24,6 +24,10 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 - **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
   running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
   based on a screenshot that another task has since changed.
+- **Steer or stop a running task.** While a task runs, what you type or say goes to it ("use Chrome instead",
+  "skip that step") and it uses that at its next step. Pick **+ New task** above the box to start something else
+  instead. Stop with the red **Stop** button in the panel or in the bubble by the orb, by saying "stop", or with
+  Esc twice.
 - **Repeat a task.** Say "every 10 minutes, check my inbox", "repeat 5 times: refresh the page" or "take a
   screenshot over and over". Repeats show in the task list with the run count and the next run. Stop them with ■,
   "stop repeating", or Esc twice. They last while Jarvis is running, at most every 10 seconds.

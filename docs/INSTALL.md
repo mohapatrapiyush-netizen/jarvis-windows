@@ -47,6 +47,8 @@ own when Claude is out of credits.
 
 - Press **Ctrl+Space**, or click the small **mic** next to the orb, and say what you want. You can also click the
   orb and type.
+- While a task runs, type or say what to change ("use Chrome instead") to steer it, or press the red **Stop**
+  button. Choose **+ New task** above the box to start something else at the same time.
 - To repeat something, just say so: "every 10 minutes, check my inbox" or "repeat 5 times: refresh the page".
   Say "stop repeating" to stop.
 - Press **Esc twice** to stop everything. Moving the mouse yourself also stops a task.
