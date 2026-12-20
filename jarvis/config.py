@@ -81,6 +81,7 @@ class Settings:
     avatar_x: int = -1
     avatar_y: int = -1
     panel_expanded: bool = False
+    character: str = "orb"  # who the avatar is: see characters.CHARACTERS
     panel_size: list = field(default_factory=list)  # [width, height] of the expanded panel, in pixels
     show_reasoning: bool = True  # write what Jarvis is thinking and doing into the panel as it works
     # System
@@ -113,6 +114,10 @@ class Settings:
             self.personality = "butler"
         if self.appearance not in ("dark", "light", "system"):
             self.appearance = "dark"
+        from .characters import CHARACTERS
+
+        if self.character not in CHARACTERS:
+            self.character = "orb"
         if self.provider not in PROVIDERS:
             self.provider = "auto"
         self.local_url = (self.local_url or "http://127.0.0.1:11434").strip()

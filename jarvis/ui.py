@@ -424,8 +424,14 @@ class Panel:
                               command=lambda x=mid: self.app.set_model(x))
         m.add_separator()
         backend, _url, local_model = s.local_target()
-        m.add_radiobutton(label=f"Local: {local_model} (free, on this PC)", value="local",
-                          variable=tk.StringVar(value=current), command=lambda: self.app.set_model("local"))
+        where = "LM Studio" if backend == "lmstudio" else "Ollama"
+        models = [x for x in self.app.local_models if x.get("vision") is not False] or [{"id": local_model}]
+        cur_local = f"local:{local_model}" if s.provider == "local" else current
+        var = tk.StringVar(value=cur_local)
+        for x in models:
+            m.add_radiobutton(label=f"Local · {x['id']}  ({where}, free)", value=f"local:{x['id']}", variable=var,
+                              command=lambda i=x["id"]: self.app.set_local_model(i))
+        self.app.refresh_local_models()  # for next time
         m.tk_popup(e.x_root, e.y_root)
 
     def refresh_footer(self):
@@ -643,6 +649,7 @@ class JarvisApp:
         self.prev_foreground = 0
         self.panel_moved = False
         self._confirms: list[tuple[int, str, threading.Event, list]] = []
+        self.local_models: list[dict] = []
         self.esc = EscWatcher(self.desktop.stop_all, self.desktop.injecting)
         self.esc.start()
         self.hotkey_thread: HotkeyThread | None = None
@@ -1183,6 +1190,27 @@ class JarvisApp:
         self.settings.save()
         self.panel.refresh_footer()
 
+    def refresh_local_models(self):
+        """Fetch the local server's model list in the background, for the model menu."""
+        def work():
+            from .local_agent import list_local_models
+
+            backend, url, _model = self.settings.local_target()
+            try:
+                self.local_models = list_local_models(backend, url, timeout=2.0)
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def set_local_model(self, model_id: str):
+        s = self.settings
+        if s.local_backend == "lmstudio":
+            s.lmstudio_model = model_id
+        else:
+            s.local_model = model_id
+        self.set_model("local")
+
     def set_model(self, model: str):
         if model == "local":
             self.settings.provider = "local"
@@ -1275,6 +1303,7 @@ class JarvisApp:
         self.root.after(30, self._pump)
         self.root.after(250, self._heartbeat)
         self.root.after(1000, self._repeat_tick)
+        self.refresh_local_models()
         self.register_hotkey()
         self._start_tray()
         if self.settings.voice:

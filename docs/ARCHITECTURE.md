@@ -187,6 +187,23 @@ The expanded panel has resize handles on every edge and corner (it has no Window
 placed on top of the window). The size is saved as `panel_size` and comes back next time. The transcript takes
 whatever height is left, so the input and footer always stay visible. Smallest size: 480 × 400 (before scaling).
 
+## Characters
+
+`jarvis/characters.py` draws the avatar's face with plain canvas shapes (no image files), so it scales to any
+avatar size: Arc orb (the original, drawn by `avatar.py`), Snowy owl, Little robot, Pup, Moon cat, Fox, Little
+ghost and Rune ring. All are original designs. A `Mood` (time, state, mic level, theme colours) drives blinking,
+eyes that scan while working and look up while listening, and a mouth that moves while speaking. A thin ring
+around the character shows the state (spinning arcs while working). Settings > Appearance previews them; picking
+one changes the avatar at once, and Cancel puts it back. Setting: `character`.
+
+## Choosing the local model
+
+`list_local_models()` asks the local server what it has: LM Studio's `/api/v0/models` (type `vlm` means it can
+see the screen; `state` says if it's loaded), falling back to `/v1/models`, or Ollama's `/api/tags` plus
+`/api/show` capabilities. Embedding models are left out. Settings > AI shows them in an editable list with ↻ to
+refresh, and the panel footer's model menu lists the ones that can see the screen. LM Studio loads a model the
+first time Jarvis asks for it.
+
 ## Repeating tasks
 
 - `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"

@@ -10,6 +10,7 @@ import math
 import time
 import tkinter as tk
 
+from .characters import DRAW as CHARACTER_DRAW, Mood, draw as draw_character
 from .theme import Palette, blend
 
 KEY = "#010203"  # transparent colour
@@ -136,37 +137,41 @@ class Avatar:
         c.create_oval(cx - R - 6, cy - R - 6, cx + R + 6, cy + R + 6, outline=blend(base, accent, halo), width=4)
         # body
         c.create_oval(cx - R, cy - R, cx + R, cy + R, fill=base, outline=blend(base, accent, 0.45), width=2)
-        # outer rotating segments
-        r1 = R - 6
-        a0 = (t * speed) % 360
-        ext = 70 if state != "working" else 40 + 30 * (1 + math.sin(t * 6)) / 2
-        for k in range(3):
-            c.create_arc(cx - r1, cy - r1, cx + r1, cy + r1, start=a0 + k * 120, extent=ext, style="arc",
-                         outline=accent, width=3)
-        # counter-rotating tick ring
-        r2 = R * 0.66
-        b0 = (-t * speed * 0.6) % 360
-        for k in range(12):
-            c.create_arc(cx - r2, cy - r2, cx + r2, cy + r2, start=b0 + k * 30, extent=10, style="arc",
-                         outline=blend(base, accent2, 0.7), width=2)
-        # core
-        if state == "listening":
-            pulse = 0.55 + min(1.0, self.level * 8) * 0.45
-        elif state == "speaking":
-            pulse = 0.6 + 0.25 * abs(math.sin(t * 9)) + 0.1 * abs(math.sin(t * 23))
-        elif state == "working":
-            pulse = 0.6 + 0.08 * math.sin(t * 8)
+        character = getattr(self.app.settings, "character", "orb")
+        if character != "orb" and character in CHARACTER_DRAW:
+            self._draw_character(character, t, cx, cy, R, state, accent, accent2, base, alert, speed)
         else:
-            pulse = 0.55 + 0.06 * math.sin(t * 2.2)
-        rc = R * 0.42 * pulse / 0.6
-        for frac, mix in ((1.0, 0.22), (0.78, 0.45), (0.55, 0.75), (0.32, 1.0)):
-            rr = rc * frac
-            col = blend(base, accent2 if frac < 0.6 else accent, mix)
-            c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=col, outline="")
-        # listening ring
-        if state == "listening":
-            rl = R * (0.82 + 0.12 * math.sin(t * 5))
-            c.create_oval(cx - rl, cy - rl, cx + rl, cy + rl, outline=accent2, width=1)
+            # outer rotating segments
+            r1 = R - 6
+            a0 = (t * speed) % 360
+            ext = 70 if state != "working" else 40 + 30 * (1 + math.sin(t * 6)) / 2
+            for k in range(3):
+                c.create_arc(cx - r1, cy - r1, cx + r1, cy + r1, start=a0 + k * 120, extent=ext, style="arc",
+                             outline=accent, width=3)
+            # counter-rotating tick ring
+            r2 = R * 0.66
+            b0 = (-t * speed * 0.6) % 360
+            for k in range(12):
+                c.create_arc(cx - r2, cy - r2, cx + r2, cy + r2, start=b0 + k * 30, extent=10, style="arc",
+                             outline=blend(base, accent2, 0.7), width=2)
+            # core
+            if state == "listening":
+                pulse = 0.55 + min(1.0, self.level * 8) * 0.45
+            elif state == "speaking":
+                pulse = 0.6 + 0.25 * abs(math.sin(t * 9)) + 0.1 * abs(math.sin(t * 23))
+            elif state == "working":
+                pulse = 0.6 + 0.08 * math.sin(t * 8)
+            else:
+                pulse = 0.55 + 0.06 * math.sin(t * 2.2)
+            rc = R * 0.42 * pulse / 0.6
+            for frac, mix in ((1.0, 0.22), (0.78, 0.45), (0.55, 0.75), (0.32, 1.0)):
+                rr = rc * frac
+                col = blend(base, accent2 if frac < 0.6 else accent, mix)
+                c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=col, outline="")
+            # listening ring
+            if state == "listening":
+                rl = R * (0.82 + 0.12 * math.sin(t * 5))
+                c.create_oval(cx - rl, cy - rl, cx + rl, cy + rl, outline=accent2, width=1)
         self._draw_mic(t, base)
         # task badge
         if self.badge:
@@ -174,6 +179,24 @@ class Avatar:
             bx, by = cx + R * 0.72, cy - R * 0.72
             c.create_oval(bx - br, by - br, bx + br, by + br, fill=accent, outline=base, width=2)
             c.create_text(bx, by, text=str(self.badge), fill=p.on_accent, font=("Bahnschrift SemiBold", int(br)))
+
+    def _draw_character(self, character, t, cx, cy, R, state, accent, accent2, base, alert, speed) -> None:
+        """A character face inside a thin status ring: spinning while working, pulsing while listening."""
+        c = self.canvas
+        r1 = R - 4
+        if state == "working":
+            a0 = (t * speed) % 360
+            for k in range(3):
+                c.create_arc(cx - r1, cy - r1, cx + r1, cy + r1, start=a0 + k * 120, extent=50, style="arc",
+                             outline=accent, width=3)
+        elif state == "listening":
+            rl = r1 * (0.97 + min(1.0, self.level * 8) * 0.05)
+            c.create_oval(cx - rl, cy - rl, cx + rl, cy + rl, outline=accent2, width=2)
+        elif state == "speaking":
+            w = 2 + 2 * abs(math.sin(t * 9))
+            c.create_oval(cx - r1, cy - r1, cx + r1, cy + r1, outline=accent, width=w)
+        mood = Mood(t=t, state=state, level=self.level, accent=accent, accent2=accent2, base=base, alert=alert)
+        draw_character(c, character, cx, cy, R * 0.8, mood)
 
     def _draw_mic(self, t: float, base: str) -> None:
         p, c = self.p, self.canvas

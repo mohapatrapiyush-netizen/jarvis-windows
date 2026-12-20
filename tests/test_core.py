@@ -721,3 +721,82 @@ def test_panel_size_setting_is_validated():
     s = Settings(panel_size="big")
     s.validate()
     assert s.panel_size == []
+
+
+def test_list_lmstudio_models():
+    from jarvis.local_agent import list_local_models, model_label
+
+    class H:
+        def get(self, url, timeout=0):
+            if url.endswith("/api/v0/models"):
+                d = {"data": [{"id": "google/gemma-4-e4b", "type": "vlm", "state": "not-loaded"},
+                              {"id": "qwen/qwen3-vl-4b", "type": "vlm", "state": "loaded"},
+                              {"id": "text-embedding-nomic", "type": "embeddings"},
+                              {"id": "llama-3", "type": "llm", "state": "not-loaded"}]}
+                return SimpleNamespace(status_code=200, json=lambda: d)
+            raise AssertionError(url)
+
+    models = list_local_models("lmstudio", "http://127.0.0.1:1234/", http=H())
+    assert [m["id"] for m in models] == ["qwen/qwen3-vl-4b", "google/gemma-4-e4b", "llama-3"]
+    assert model_label(models[0]) == "qwen/qwen3-vl-4b  (sees the screen, loaded)"
+    assert "can't see the screen" in model_label(models[2])
+
+
+def test_list_models_fallbacks():
+    from jarvis.local_agent import list_local_models
+
+    class OldLMStudio:
+        def get(self, url, timeout=0):
+            if url.endswith("/api/v0/models"):
+                return SimpleNamespace(status_code=404, text="no", json=lambda: {})
+            return SimpleNamespace(status_code=200, json=lambda: {"data": [{"id": "qwen2.5-vl-7b"}, {"id": "nomic-embed"}]})
+
+    assert [m["id"] for m in list_local_models("lmstudio", "http://x", http=OldLMStudio())] == ["qwen2.5-vl-7b"]
+
+    class Ollama:
+        def get(self, url, timeout=0):
+            return SimpleNamespace(status_code=200, json=lambda: {"models": [{"name": "gemma4:12b"},
+                                                                             {"name": "qwen3-vl:4b-instruct"},
+                                                                             {"name": "nomic-embed-text:latest"}]})
+
+        def post(self, url, json=None, timeout=0):
+            caps = {"gemma4:12b": ["completion", "vision", "tools"], "qwen3-vl:4b-instruct": ["completion", "vision"]}
+            return SimpleNamespace(json=lambda: {"capabilities": caps.get(json["model"], ["embedding"])})
+
+    found = list_local_models("ollama", "http://x", http=Ollama())
+    assert [m["id"] for m in found] == ["gemma4:12b", "qwen3-vl:4b-instruct"] and all(m["vision"] for m in found)
+
+
+def test_every_character_draws_in_every_state():
+    from jarvis.characters import CHARACTERS, Mood, draw
+
+    class Canvas:
+        def __init__(self):
+            self.n = 0
+
+        def __getattr__(self, name):
+            assert name.startswith("create_"), name
+
+            def make(*coords, **kw):
+                flat = [v for c in coords for v in (c if isinstance(c, list) else [c])]
+                assert flat and all(isinstance(v, (int, float)) for v in flat)
+                self.n += 1
+            return make
+
+    assert draw(Canvas(), "orb", 50, 50, 40, Mood()) is False  # the avatar draws the orb itself
+    for cid in CHARACTERS:
+        if cid == "orb":
+            continue
+        for state in ("idle", "listening", "working", "speaking"):
+            for t in (0.0, 0.05, 1.3, 7.77):
+                c = Canvas()
+                assert draw(c, cid, 60, 60, 40, Mood(t=t, state=state, level=0.1)) and c.n > 5
+
+
+def test_character_setting_is_validated():
+    s = Settings(character="owl")
+    s.validate()
+    assert s.character == "owl"
+    s = Settings(character="some franchise hero")
+    s.validate()
+    assert s.character == "orb"

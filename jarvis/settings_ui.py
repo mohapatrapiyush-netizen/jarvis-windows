@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import tkinter as tk
 from tkinter import ttk
 
@@ -55,6 +56,7 @@ class SettingsWindow:
     def __init__(self, app, welcome: bool = False, tab: str | None = None):
         self.app = app
         s = app.settings
+        self._character_before = s.character
         p = app.p
         w = self.win = tk.Toplevel(app.root)
         w.title(f"{APP_NAME} settings")
@@ -97,6 +99,8 @@ class SettingsWindow:
 
         # ---------------- Appearance
         a = tabs["Appearance"]
+        self._head(a, "Character")
+        self._character_picker(a, s.character)
         self._head(a, "Theme")
         self._theme_picker(a, s.theme)
         self._radio(a, "Mode", "appearance", s.appearance, {"dark": "Dark", "light": "Light", "system": "Match Windows"})
@@ -153,13 +157,14 @@ class SettingsWindow:
                     {"1024": "Low (cheapest)", "1366": "Standard", "1600": "High", "1920": "Highest"})
         self._head(ai, "Local model")
         self._combo(ai, "Run it with", "local_backend", s.local_backend, LOCAL_BACKENDS)
-        self._entry(ai, "Ollama model", "local_model", s.local_model,
-                    hint="A vision model with tool calling, e.g. qwen3-vl:4b-instruct ('ollama pull <name>').")
-        self._entry(ai, "Ollama address", "local_url", s.local_url)
-        self._entry(ai, "LM Studio model", "lmstudio_model", s.lmstudio_model,
-                    hint="The model's id in LM Studio, e.g. qwen/qwen3-vl-4b ('lms get <name>'). Start LM Studio's "
-                         "server. Local models are free and private, but much weaker than Claude at clicking.")
+        self._local_model_picker(ai, "LM Studio model", "lmstudio_model", s.lmstudio_model, "lmstudio",
+                                 "lmstudio_url",
+                                 hint="The models you've downloaded in LM Studio. Pick one that sees the screen. "
+                                      "LM Studio loads it on first use. Its server must be running.")
         self._entry(ai, "LM Studio address", "lmstudio_url", s.lmstudio_url)
+        self._local_model_picker(ai, "Ollama model", "local_model", s.local_model, "ollama", "local_url",
+                                 hint="The models you've pulled in Ollama ('ollama pull <name>').")
+        self._entry(ai, "Ollama address", "local_url", s.local_url)
         self._check(ai, "Demo mode (no key, nothing leaves this PC)", "demo", s.demo)
 
         # ---------------- Privacy
@@ -182,8 +187,9 @@ class SettingsWindow:
         bar.pack(fill="x", padx=18, pady=(0, 14))
         tk.Label(bar, text=f"{APP_NAME} {__version__}", bg=p.bg, fg=p.muted, font=("Segoe UI", 9)).pack(side="left")
         ttk.Button(bar, text="Save", style="Accent.TButton", command=self.save).pack(side="right")
-        ttk.Button(bar, text="Cancel", command=w.destroy).pack(side="right", padx=8)
-        w.bind("<Escape>", lambda _e: w.destroy())
+        ttk.Button(bar, text="Cancel", command=self.cancel).pack(side="right", padx=8)
+        w.bind("<Escape>", lambda _e: self.cancel())
+        w.protocol("WM_DELETE_WINDOW", self.cancel)
         if tab:
             nb.select(list(tabs).index(tab))
         elif welcome:
@@ -298,6 +304,102 @@ class SettingsWindow:
             cv.bind("<Button-1>", lambda _e, n=name: self._pick_theme(n))
             self._swatches.append((name, cv, pal))
 
+    def _character_picker(self, f, value):
+        from .characters import CHARACTERS, Mood, draw
+
+        r = self._next(f)
+        self._label(f, "Who's on your desktop", r)
+        var = tk.StringVar(value=value)
+        self.v["character"] = var
+        box = ttk.Frame(f)
+        box.grid(row=r, column=1, sticky="w", pady=4)
+        p, k = self.app.p, self.app.dpi
+        self._chars = []
+        for i, (cid, name) in enumerate(CHARACTERS.items()):
+            cv = tk.Canvas(box, width=int(92 * k), height=int(92 * k), bg=p.surface, highlightthickness=2,
+                           cursor="hand2", highlightbackground=p.accent if cid == value else p.border)
+            cv.grid(row=i // 4, column=i % 4, padx=4, pady=4)
+            cx, cy, rr = 46 * k, 38 * k, 26 * k
+            mood = Mood(t=1.0, accent=p.accent, accent2=p.accent2, base=p.bg)
+            if not draw(cv, cid, cx, cy, rr, mood):  # the orb
+                cv.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill=p.bg, outline=p.accent, width=3)
+                cv.create_oval(cx - rr * 0.62, cy - rr * 0.62, cx + rr * 0.62, cy + rr * 0.62, outline=p.accent2,
+                               width=2, dash=(3, 3))
+                cv.create_oval(cx - rr * 0.3, cy - rr * 0.3, cx + rr * 0.3, cy + rr * 0.3, fill=p.accent2, outline="")
+            cv.create_text(cx, 80 * k, text=name, fill=p.fg, font=("Segoe UI", 9))
+            cv.bind("<Button-1>", lambda _e, c=cid: self._pick_character(c))
+            self._chars.append((cid, cv))
+
+    def _pick_character(self, cid):
+        self.v["character"].set(cid)
+        for c, cv in self._chars:
+            cv.configure(highlightbackground=self.app.p.accent if c == cid else self.app.p.border)
+        self.app.settings.character = cid  # show it on the avatar right away (Cancel puts it back)
+
+    def _local_model_picker(self, f, label, key, value, backend, url_key, hint=None):
+        """An editable list of the models the local server has; filled in the background."""
+        r = self._next(f)
+        self._label(f, label, r)
+        var = tk.StringVar(value=value)
+        row = ttk.Frame(f)
+        row.grid(row=r, column=1, sticky="we", pady=4)
+        cb = ttk.Combobox(row, textvariable=var, values=[value], width=34)
+        cb.pack(side="left", fill="x", expand=True)
+        info = ttk.Label(f, text="Looking for models…", style="Muted.TLabel", wraplength=int(440 * self.app.dpi))
+        ttk.Button(row, text="↻", width=3,
+                   command=lambda: self._load_models(backend, url_key, var, cb, info)).pack(side="left", padx=(6, 0))
+        r2 = self._next(f)
+        info.grid(row=r2, column=1, sticky="w")
+        self.v[key] = var
+        cb._models = {}  # type: ignore[attr-defined]
+        cb.bind("<<ComboboxSelected>>", lambda _e: self._describe_model(var, cb, info))
+        if hint:
+            self._hint(f, hint)
+        self._load_models(backend, url_key, var, cb, info)
+
+    def _load_models(self, backend, url_key, var, cb, info):
+        from .local_agent import list_local_models
+
+        url = self.v[url_key].get() if url_key in self.v else getattr(self.app.settings, url_key)
+        info.configure(text="Looking for models…")
+
+        def work():
+            try:
+                models, err = list_local_models(backend, url, timeout=3.0), None
+            except Exception:
+                models, err = [], ("LM Studio's server isn't running. Open LM Studio > Developer > Start server, "
+                                   "then press ↻." if backend == "lmstudio" else
+                                   "Ollama isn't running. Start the Ollama app, then press ↻.")
+            # Back on the UI thread (Tk isn't thread-safe): the app's queue runs it there.
+            self.app.post(self._models_loaded, models, err, var, cb, info)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _models_loaded(self, models, err, var, cb, info):
+        try:
+            if err:
+                info.configure(text=err)
+                return
+            cb._models = {m["id"]: m for m in models}  # type: ignore[attr-defined]
+            cb.configure(values=list(cb._models))  # type: ignore[attr-defined]
+            if not models:
+                info.configure(text="No chat models downloaded yet.")
+                return
+            self._describe_model(var, cb, info, count=len(models))
+        except tk.TclError:
+            pass  # the window was closed meanwhile
+
+    def _describe_model(self, var, cb, info, count: int | None = None):
+        from .local_agent import model_label
+
+        m = cb._models.get(var.get().strip())  # type: ignore[attr-defined]
+        found = f"{count} model{'s' if count != 1 else ''} found. " if count else ""
+        if m is None:
+            info.configure(text=found + "This one isn't downloaded on this server.")
+        else:
+            bits = model_label(m)[len(m["id"]):].strip(" ()")
+            info.configure(text=found + (f"Selected: {bits}." if bits else ""))
+
     def _pick_theme(self, name):
         self.v["theme"].set(name)
         for n, cv, pal in self._swatches:
@@ -342,6 +444,10 @@ class SettingsWindow:
         s.tts_engine, s.tts_voice, s.tts_rate, s.tts_pitch = saved
 
     # ------------------------------------------------------------------ save
+    def cancel(self):
+        self.app.settings.character = self._character_before  # undo the live character preview
+        self.win.destroy()
+
     def save(self):
         s = self.app.settings
         before = {k: getattr(s, k) for k in ("hotkey", "whisper_model", "theme", "appearance", "avatar_size",
@@ -362,7 +468,7 @@ class SettingsWindow:
                   "theme", "appearance", "avatar_size", "panel_expanded", "show_in_screen_share", "voice",
                   "whisper_model", "speak_replies", "tts_engine", "tts_voice", "tts_rate", "tts_pitch", "model",
                   "effort", "fast_mode", "max_parallel", "max_turns", "demo", "provider", "local_model",
-                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url"):
+                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "character"):
             try:
                 setattr(s, k, self._value(k))
             except (tk.TclError, ValueError):

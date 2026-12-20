@@ -138,6 +138,75 @@ class Http:
         return self.request("GET", url, None, timeout)
 
 
+VISION_HINTS = ("-vl", "vl-", "vl:", "vision", "llava", "gemma3", "gemma-3", "gemma4", "gemma-4", "pixtral",
+                "minicpm-v", "moondream", "qwen2.5vl", "mistral-small3")
+
+
+def list_local_models(backend: str, base_url: str, timeout: float = 3.0, http=None) -> list[dict]:
+    """The chat models the local server has downloaded, vision models first.
+
+    Each is {"id", "vision" (True/False/None if unknown), "loaded" (True/False/None)}. Raises if the server
+    can't be reached. Embedding models are left out: they can't chat.
+    """
+    http = http or Http()
+    base = base_url.rstrip("/")
+    found: list[dict] = []
+    if backend == "lmstudio":
+        r = http.get(base + "/api/v0/models", timeout=timeout)
+        if r.status_code < 400:
+            for m in r.json().get("data", []):
+                if m.get("type") in ("embeddings", "embedding"):
+                    continue
+                found.append({"id": m.get("id", ""), "vision": m.get("type") == "vlm",
+                              "loaded": m.get("state") == "loaded"})
+        else:  # older LM Studio: the OpenAI-style list has no type or state
+            r = http.get(base + "/v1/models", timeout=timeout)
+            if r.status_code >= 400:
+                raise RuntimeError(r.text[:200])
+            for m in r.json().get("data", []):
+                mid = m.get("id", "")
+                if "embed" not in mid.lower():
+                    found.append({"id": mid, "vision": _looks_visual(mid), "loaded": None})
+    else:
+        r = http.get(base + "/api/tags", timeout=timeout)
+        if r.status_code >= 400:
+            raise RuntimeError(r.text[:200])
+        for m in r.json().get("models", []):
+            name = m.get("name", "")
+            if "embed" in name.lower():
+                continue
+            vision = None
+            try:
+                caps = http.post(base + "/api/show", json={"model": name}, timeout=timeout).json().get("capabilities")
+                if isinstance(caps, list):
+                    if "embedding" in caps and "completion" not in caps:
+                        continue
+                    vision = "vision" in caps
+            except Exception:
+                pass
+            found.append({"id": name, "vision": _looks_visual(name) if vision is None else vision, "loaded": None})
+    found = [m for m in found if m["id"]]
+    found.sort(key=lambda m: (m["vision"] is False, not m["loaded"], m["id"]))
+    return found
+
+
+def _looks_visual(name: str) -> bool | None:
+    n = name.lower()
+    return True if any(h in n for h in VISION_HINTS) else None
+
+
+def model_label(m: dict) -> str:
+    """How a local model is shown in pickers."""
+    bits = []
+    if m.get("vision") is True:
+        bits.append("sees the screen")
+    elif m.get("vision") is False:
+        bits.append("text only, can't see the screen")
+    if m.get("loaded"):
+        bits.append("loaded")
+    return m["id"] + (f"  ({', '.join(bits)})" if bits else "")
+
+
 def ollama_status(base_url: str, model: str, timeout: float = 3.0) -> str | None:
     """None if Ollama is reachable and has the model, else a short reason."""
     try:

@@ -24,6 +24,8 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 - **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
   running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
   based on a screenshot that another task has since changed.
+- **Pick a character** for the floating avatar: Arc orb, Snowy owl, Little robot, Pup, Moon cat, Fox, Little ghost or Rune ring (Settings > Appearance). Each blinks, looks around while working and talks when it speaks.
+- **Pick your local model from a list** of what LM Studio or Ollama has downloaded (Settings > AI, or the model menu in the panel footer).
 - **See what it is thinking.** Each step shows in the panel as it happens: 💭 its reasoning, → each action, ⚠ anything that failed. Turn it off with "💭 Thinking" in the footer.
 - **Resize the expanded panel** by dragging any edge or corner. It remembers the size.
 - **Steer or stop a running task.** While a task runs, what you type or say goes to it ("use Chrome instead",
