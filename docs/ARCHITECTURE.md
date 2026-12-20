@@ -136,6 +136,7 @@ sequenceDiagram
 | `jarvis/ui.py` | `JarvisApp`: builds the avatar, bubble, panel, pointer overlay and tray, registers the hotkey, routes voice and tasks, and handles screen-share visibility and click-through |
 | `jarvis/avatar.py` | The arc-reactor orb (idle, listening, working, speaking, alert states, task badge), the mic button beside it, and the speech bubble |
 | `jarvis/tasks.py` | `TaskManager`: up to 8 tasks at once, follow-ups, stop, error messages, and choosing Claude or the local model (with the out-of-credits fallback) |
+| `jarvis/repeat.py` | Repeating tasks: understands "every 10 minutes …", "repeat 5 times: …", "… over and over", and starts each run when it's due |
 | `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
 | `jarvis/local_agent.py` | The same agent loop on a local vision model in LM Studio or Ollama |
 | `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen |
@@ -157,6 +158,17 @@ sequenceDiagram
 - Each action batch carries the screen version the task last saw. If another task changed the screen since then,
   the batch is refused with a "take a fresh screenshot" message, so a task never clicks on a screen it hasn't seen.
 - Tasks are told about each other in the system prompt and asked to keep to their own windows.
+
+## Repeating tasks
+
+- `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"
+  sets the interval (never less than 10 seconds), "repeat N times" or "N times:" sets the count, and "over and over",
+  "repeatedly", "in a loop" or "until I say stop" mean until stopped (capped at 500 runs). With no interval, runs go
+  back to back. "Press tab twice" stays a single task.
+- `Repeater.tick()` runs once a second on the UI thread. Each run is an ordinary task with a fresh conversation. A
+  run only starts once the previous run of the same repeat has finished, so runs never pile up.
+- Repeats stop with the ■ button in the task list, "stop repeating", Esc twice, or taking over the mouse. They live
+  only while Jarvis is running.
 
 ## Safety
 

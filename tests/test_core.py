@@ -487,3 +487,58 @@ def test_local_agent_keeps_going_until_finished(no_real_input):
     r = a.run("open notepad")
     assert r.text == "Notepad is open." and r.actions == 2 and not http.replies
     assert "Continue the task" in http.bodies[1]["messages"][-1]["content"]
+
+
+def test_parse_repeat_requests():
+    from jarvis.repeat import is_stop_command, parse
+
+    assert parse("every 10 minutes, check my inbox") == ("check my inbox", 600, None)
+    assert parse("check my inbox every 10 minutes") == ("check my inbox", 600, None)
+    assert parse("repeat 5 times: refresh the page") == ("refresh the page", 0, 5)
+    assert parse("take a screenshot over and over") == ("take a screenshot", 0, None)
+    assert parse("every hour remind me to drink water") == ("remind me to drink water", 3600, None)
+    assert parse("every 2 s click ok")[1] == 10  # never faster than every 10 seconds
+    assert parse("press tab twice") is None  # one task, not a repeat
+    assert parse("what time is it") is None
+    assert is_stop_command("stop repeating") and is_stop_command("Stop all repeats")
+    assert not is_stop_command("stop the music")
+
+
+def test_repeater_runs_back_to_back_then_finishes():
+    from jarvis.repeat import Repeater
+
+    started, running = [], set()
+
+    def submit(text):
+        started.append(text)
+        running.add(len(started))
+        return len(started)
+
+    rep = Repeater(submit, lambda tid: tid in running)
+    r = rep.add("refresh", 0, 3)
+    rep.tick()
+    assert started == ["refresh"]
+    rep.tick()
+    assert len(started) == 1  # waits while the run is in progress
+    running.clear()
+    rep.tick()
+    running.clear()
+    rep.tick()
+    running.clear()
+    notes = rep.tick()
+    assert len(started) == 3 and not r.active and "3 runs" in notes[0]
+
+
+def test_repeater_interval_and_stop():
+    import time as _t
+
+    from jarvis.repeat import Repeater
+
+    started = []
+    rep = Repeater(lambda text: started.append(text) or len(started), lambda tid: False)
+    r = rep.add("check inbox", 600, None)
+    rep.tick()
+    rep.tick()
+    assert len(started) == 1 and r.next_at > _t.monotonic() + 590  # not due again for ten minutes
+    assert "next in" in r.status(False)
+    assert rep.stop_all() == 1 and not rep.active()

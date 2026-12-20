@@ -9,6 +9,7 @@ import tkinter as tk
 
 from . import APP_NAME
 from .avatar import Avatar, Bubble
+from .repeat import Repeater, is_stop_command, parse as parse_repeat
 from .config import MODELS, Settings, get_api_key
 from .desktop import Desktop, bring_to_front, foreground_window
 from .hotkeys import EscWatcher, HotkeyThread
@@ -403,10 +404,25 @@ class Panel:
         shown = [t for t in tasks if t.status == "running"]
         if self.expanded:
             shown += [t for t in tasks if t.status != "running"][: max(0, 6 - len(shown))]
-        if not shown:
+        repeats = self.app.repeater.active()
+        if not shown and not repeats:
             return
         tk.Label(self.tasks_frame, text="TASKS", bg=p.bg, fg=p.accent, font=("Bahnschrift", 9)).pack(
             anchor="w", pady=(8, 2))
+        for r in repeats:
+            row = tk.Frame(self.tasks_frame, bg=p.surface)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text="↻", bg=p.surface, fg=p.accent2, font=("Segoe UI Symbol", 11), width=2).pack(
+                side="left", padx=(6, 0))
+            info = tk.Frame(row, bg=p.surface)
+            info.pack(side="left", fill="x", expand=True, pady=3)
+            title = r.text if len(r.text) <= 48 else r.text[:47] + "…"
+            tk.Label(info, text=title, bg=p.surface, fg=p.fg, font=("Segoe UI", 10), anchor="w").pack(fill="x")
+            tk.Label(info, text=r.status(self.app.repeater.running(r))[:90], bg=p.surface, fg=p.muted,
+                     font=SMALL_FONT, anchor="w").pack(fill="x")
+            x = tk.Label(row, text="■", bg=p.surface, fg=p.muted, font=("Segoe UI Symbol", 10), cursor="hand2", padx=8)
+            x.pack(side="right")
+            x.bind("<Button-1>", lambda _e, i=r.id: (self.app.repeater.stop(i), self.app.refresh()))
         spin = "◐◓◑◒"[int(time.monotonic() * 4) % 4]
         for t in sorted(shown, key=lambda x: x.id):
             row = tk.Frame(self.tasks_frame, bg=p.surface)
@@ -449,6 +465,8 @@ class JarvisApp:
         self.screen = Screen(settings.screenshot_long_edge)
         self.desktop = Desktop()
         self.tasks = TaskManager(settings, self.screen, self, self.desktop)
+        self.repeater = Repeater(self._start_repeat_run,
+                                 lambda tid: tid in self.tasks.tasks and self.tasks.tasks[tid].status == "running")
         self.voice = Voice(settings.whisper_model)
         self.speaker = Speaker(settings, on_state=lambda on: self.post(self._speaking, on))
         self.listening = False
@@ -592,6 +610,28 @@ class JarvisApp:
         if self.tasks.running():
             self.refresh()
         self.root.after(250, self._heartbeat)
+
+    def _repeat_tick(self):
+        """Once a second: start repeat runs that are due; Esc twice (or taking over the mouse) stops repeats."""
+        try:
+            if self.repeater.active() and self.desktop.stop_all.is_set():
+                n = self.repeater.stop_all()
+                self.notify(f"Stopped repeating ({n} repeat{'s' if n != 1 else ''}).")
+            for note in self.repeater.tick():
+                self.notify(note)
+            if self.repeater.active() and self.panel_visible() and not self.tasks.running():
+                self.refresh()  # keep the "next in" countdown moving
+        finally:
+            self.root.after(1000, self._repeat_tick)
+
+    def _start_repeat_run(self, text: str):
+        result = self.tasks.submit(text, fresh=True)
+        if isinstance(result, str):
+            return result
+        self.panel.add("you", f"↻ {text}")
+        self.esc.active.set()
+        self.refresh()
+        return result.id
 
     # ------------------------------------------------------------------ called by tasks (worker threads)
     def changed(self):
@@ -900,6 +940,22 @@ class JarvisApp:
         self.panel.clear_text()
         started = 0
         for i, line in enumerate(lines):
+            if is_stop_command(line):
+                n = self.repeater.stop_all()
+                self.panel.add("you", line)
+                self.notify(f"Stopped repeating ({n} repeat{'s' if n != 1 else ''})." if n else "Nothing is repeating.")
+                continue
+            rep = parse_repeat(line)
+            if rep:
+                task_text, interval, count = rep
+                if not self.tasks.running():
+                    self.desktop.stop_all.clear()  # an earlier Esc-twice mustn't cancel this new repeat
+                job = self.repeater.add(task_text, interval, count)
+                self.panel.add("you", line)
+                self.notify(f"Okay, I'll do “{task_text}” {job.describe()}. Say “stop repeating”, press ■, "
+                            "or press Esc twice to stop.")
+                started += 1
+                continue
             result = self.tasks.submit(line, fresh=i > 0)
             if isinstance(result, str):
                 self.notify(result)
@@ -913,6 +969,7 @@ class JarvisApp:
         self.refresh()
 
     def stop_all(self):
+        self.repeater.stop_all()
         self.tasks.stop_all()
         self.speaker.stop()
 
@@ -1016,6 +1073,7 @@ class JarvisApp:
     def run(self):
         self.root.after(30, self._pump)
         self.root.after(250, self._heartbeat)
+        self.root.after(1000, self._repeat_tick)
         self.register_hotkey()
         self._start_tray()
         if self.settings.voice:

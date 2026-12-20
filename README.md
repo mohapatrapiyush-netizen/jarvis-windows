@@ -24,6 +24,9 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 - **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
   running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
   based on a screenshot that another task has since changed.
+- **Repeat a task.** Say "every 10 minutes, check my inbox", "repeat 5 times: refresh the page" or "take a
+  screenshot over and over". Repeats show in the task list with the run count and the next run. Stop them with ■,
+  "stop repeating", or Esc twice. They last while Jarvis is running, at most every 10 seconds.
 - **Themes.** Six colour themes (Arc Reactor, Mark III, Vibranium, Emerald, Solar, Stealth), each in dark and
   light, or follow Windows.
 - **Screen sharing.** By default Jarvis is invisible to Teams, Zoom, Meet and screen recorders. Turn on "Show
