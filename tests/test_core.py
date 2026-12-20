@@ -294,6 +294,18 @@ def click_call(x, y):
     return {"function": {"name": "computer_use", "arguments": {"action": "left_click", "coordinate": [x, y]}}}
 
 
+@pytest.fixture
+def no_real_input(monkeypatch):
+    """Never move or click the real mouse while testing (these tests also run on Windows)."""
+    from jarvis.desktop import Desktop
+
+    clicks = []
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: clicks.append(a))
+    monkeypatch.setattr(inputs, "glide_to", lambda *a, **k: None)
+    monkeypatch.setattr(Desktop, "took_over", lambda self: False)
+    return clicks
+
+
 def test_local_action_mapping():
     from jarvis.local_agent import to_action
 
@@ -306,28 +318,28 @@ def test_local_action_mapping():
         to_action({"action": "fly"}, 100, 100)
 
 
-def test_local_agent_clicks_then_answers(monkeypatch):
+def test_local_agent_clicks_then_answers(no_real_input):
     from jarvis.local_agent import LocalAgent
 
-    clicks = []
-    monkeypatch.setattr(inputs, "click", lambda *a, **k: clicks.append(a))
+    clicks = no_real_input
 
     http = FakeOllama([{"content": "", "tool_calls": [click_call(500, 500)]},
-                       {"content": "Clicked the middle."}])
+                       {"content": "Clicked it."}, {"content": "Clicked the middle."}])
     ui = RecUI()
     a = LocalAgent(Settings(local_model="qwen3-vl:4b-instruct"), FakeScreen(), ui=ui, http=http)
     r = a.run("click the middle")
     assert r.ok and r.text == "Clicked the middle." and r.actions == 1 and len(clicks) == 1
     x, y, _ = ui.points[0]
     assert abs(x - 1440) <= 3 and abs(y - 900) <= 3
-    first, second = http.bodies
+    first, second, third = http.bodies
+    assert "Is the whole task finished?" in third["messages"][-1]["content"]  # checked once before finishing
     assert first["model"] == "qwen3-vl:4b-instruct" and first["tools"][0]["function"]["name"] == "computer_use"
     assert len(first["messages"][-1]["images"]) == 1
     # only the newest screenshot is kept in the conversation
     assert sum(1 for m in second["messages"] if m.get("images")) == 1
 
 
-def test_local_point_mode_refuses_clicks():
+def test_local_point_mode_refuses_clicks(no_real_input):
     from jarvis.local_agent import LocalAgent
 
     http = FakeOllama([{"content": "", "tool_calls": [click_call(10, 10)]}, {"content": "It's there."}])
@@ -391,7 +403,7 @@ def test_out_of_credits_falls_back_to_local(monkeypatch):
     assert m.use_local()  # Claude is skipped for a while after that
 
 
-def test_lmstudio_openai_format(monkeypatch):
+def test_lmstudio_openai_format(no_real_input):
     import copy
 
     from jarvis.local_agent import LocalAgent
@@ -406,15 +418,14 @@ def test_lmstudio_openai_format(monkeypatch):
             msg = self.replies.pop(0)
             return SimpleNamespace(status_code=200, text="", json=lambda: {"choices": [{"message": msg}]})
 
-    monkeypatch.setattr(inputs, "click", lambda *a, **k: None)
     call = {"id": "abc", "type": "function",
             "function": {"name": "computer_use", "arguments": '{"action": "left_click", "coordinate": [500, 500]}'}}
-    http = FakeOpenAI([{"content": None, "tool_calls": [call]}, {"content": "Done it."}])
+    http = FakeOpenAI([{"content": None, "tool_calls": [call]}, {"content": "Done."}, {"content": "Done it."}])
     a = LocalAgent(Settings(local_backend="lmstudio"), FakeScreen(), ui=RecUI(), http=http)
     r = a.run("click")
     assert r.text == "Done it." and r.actions == 1
     assert http.urls[0] == "http://127.0.0.1:1234/v1/chat/completions"
-    first, second = http.bodies
+    first, second, _third = http.bodies
     assert first["model"] == "qwen/qwen3-vl-4b"
     user = first["messages"][1]
     assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
@@ -422,3 +433,57 @@ def test_lmstudio_openai_format(monkeypatch):
     assert tool["tool_call_id"] == "abc" and tool["content"] == "OK"
     asst = [m for m in second["messages"] if m["role"] == "assistant"][0]
     assert isinstance(asst["tool_calls"][0]["function"]["arguments"], str)
+
+
+def test_same_request_twice_is_not_started_again():
+    import time as _t
+
+    from jarvis.tasks import TaskManager
+
+    gate = threading.Event()
+
+    class SlowDemo(DemoClient):
+        def __init__(self):
+            super().__init__()
+            self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._slow))
+
+        def _slow(self, **kw):
+            gate.wait(5)
+            return DemoClient().beta.messages.create(**kw)
+
+    class App:
+        done = []
+
+        def point(self, *a):
+            pass
+
+        def confirm(self, *a):
+            return True
+
+        def task_done(self, t):
+            self.done.append(t)
+
+        def changed(self):
+            pass
+
+    m = TaskManager(Settings(demo=True), FakeScreen(), App(), client_factory=SlowDemo)
+    t = m.submit("Open  Notepad")
+    _t.sleep(0.1)
+    again = m.submit("open notepad")
+    assert isinstance(again, str) and "still working on that" in again
+    assert "Claude" in t.progress and "s  ·" in t.progress
+    gate.set()
+
+
+def test_local_agent_keeps_going_until_finished(no_real_input):
+    from jarvis.local_agent import LocalAgent
+
+    http = FakeOllama([{"content": "I will open the Start menu first."},          # says, doesn't do
+                       {"content": "", "tool_calls": [click_call(10, 990)]},
+                       {"content": "", "tool_calls": [click_call(500, 500)]},
+                       {"content": "Opened it."},                                 # checked once more
+                       {"content": "Notepad is open."}])
+    a = LocalAgent(Settings(), FakeScreen(), ui=RecUI(), http=http)
+    r = a.run("open notepad")
+    assert r.text == "Notepad is open." and r.actions == 2 and not http.replies
+    assert "Continue the task" in http.bodies[1]["messages"][-1]["content"]

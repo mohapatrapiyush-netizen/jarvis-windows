@@ -28,6 +28,19 @@ class Task:
     ended: float = 0.0
 
     @property
+    def elapsed(self) -> int:
+        return int((self.ended or time.monotonic()) - self.started)
+
+    @property
+    def progress(self) -> str:
+        """What a running task is doing right now, for the status line and the bubble."""
+        brain = "local model" if self.local else "Claude"
+        return f"{self.detail or 'Starting…'}  ·  {self.elapsed}s  ·  {brain}"
+
+    def same_request(self, text: str) -> bool:
+        return " ".join(self.text.lower().split()) == " ".join(text.lower().split())
+
+    @property
     def title(self) -> str:
         t = " ".join(self.text.split())
         return t if len(t) <= 48 else t[:47] + "…"
@@ -104,6 +117,10 @@ class TaskManager:
         if not text:
             return "Nothing to do."
         with self._lock:
+            dup = next((t for t in self.running() if t.same_request(text)), None)
+            if dup:
+                return (f"I'm still working on that ({dup.elapsed}s so far: {dup.detail or 'starting'}). "
+                        "I'll answer when it's done. Press Esc twice to stop it.")
             if self.running_count() >= self.settings.max_parallel:
                 return (f"{self.settings.max_parallel} tasks are already running. Wait for one to finish "
                         "or stop one first.")

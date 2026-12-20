@@ -109,6 +109,13 @@ sequenceDiagram
   all (out of credits, key refused, no connection) re-runs the task on the local model. The reply starts with a
   short note saying so, and Claude is skipped for 15 minutes. Picking a Claude model, or saving a new key, tries
   Claude again straight away.
+- **Runs to the end:** small models often stop early or only say what they will do next. When the model replies
+  without acting and its reply sounds like a plan ("I will…", "Let me…"), Jarvis tells it to do the next step
+  (up to 3 times). After it has acted and says it's done, Jarvis shows it a fresh screenshot once and asks whether
+  the whole task is really finished before answering you. The loop stops at the max steps setting (40 by default).
+- **Progress you can see:** every task shows what it's doing, the step and the seconds so far, in the panel's
+  status line and task list, and in a bubble by the orb when the panel is closed. Sending the same request again
+  while it's still running gets "I'm still working on that" instead of a second copy.
 - Small models miss more often than Claude. Point mode and Confirm mode work the same way as with Claude.
 
 ### Where the Whisper model lives

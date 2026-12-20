@@ -419,7 +419,7 @@ class Panel:
             info.pack(side="left", fill="x", expand=True, pady=3)
             tk.Label(info, text=f"#{t.id}  {t.title}", bg=p.surface, fg=p.fg, font=("Segoe UI", 10),
                      anchor="w").pack(fill="x")
-            sub = t.detail if t.status == "running" else (t.reply[:80] if t.reply else t.status)
+            sub = t.progress if t.status == "running" else (t.reply[:80] if t.reply else t.status)
             if sub:
                 tk.Label(info, text=sub[:90], bg=p.surface, fg=p.muted, font=SMALL_FONT, anchor="w").pack(fill="x")
             if t.status == "running":
@@ -635,8 +635,7 @@ class JarvisApp:
             if self.listening:
                 status = "Listening…"
             elif n == 1:
-                status = running[0].detail or "Working…"
-                status = f"{status[:60]}   ·   Esc twice to stop"
+                status = f"{running[0].progress[:80]}   ·   Esc twice to stop"
             elif n > 1:
                 status = f"{n} tasks running   ·   Esc twice stops all"
             elif self.speaking:
@@ -652,8 +651,28 @@ class JarvisApp:
             self.panel.apply_size()
             if self.panel_visible():
                 self.place_panel()  # grow upwards from the avatar, never off the bottom of the screen
+        self._progress_bubble(running)
         if not running:
             self.esc.active.clear()
+
+    def _progress_bubble(self, running: list[Task]):
+        """With the panel closed, keep a live note by the orb of what Jarvis is doing, so you know it's on it."""
+        if not running or self.listening or self.panel_visible():
+            if getattr(self, "_last_progress", "") and not running and self.bubble:
+                self.bubble.hide()  # e.g. the task was stopped: take the progress note away
+            self._last_progress = ""
+            return
+        if time.monotonic() < getattr(self, "_hold_bubble_until", 0.0):
+            return  # let the answer that was just shown be read first
+        if len(running) == 1:
+            t = running[0]
+            text = f"Working on: {t.title}\n{t.progress}\nEsc twice to stop"
+        else:
+            lines = [f"#{t.id} {t.title[:30]}: {t.detail[:40] or 'starting'} ({t.elapsed}s)" for t in running[:4]]
+            text = f"{len(running)} tasks running\n" + "\n".join(lines)
+        if text != getattr(self, "_last_progress", ""):
+            self._last_progress = text
+            self.say_in_bubble(text, ms=0)
 
     def _task_done(self, task: Task):
         tag = f"#{task.id}" if len(self.tasks.tasks) > 1 else None
@@ -664,8 +683,10 @@ class JarvisApp:
             self.panel.add("jarvis", task.reply, tag)
         if task.status != "stopped":
             text = f"{tag}  {task.reply}" if tag else task.reply
-            self.say_in_bubble(text, error=task.status == "failed",
-                               ms=min(20000, 6000 + 60 * len(task.reply)))
+            ms = min(20000, 6000 + 60 * len(task.reply))
+            self._last_progress = ""
+            self._hold_bubble_until = time.monotonic() + ms / 1000
+            self.say_in_bubble(text, error=task.status == "failed", ms=ms)
         if task.status != "stopped":
             prefix = f"Task {task.id}. " if self.tasks.running_count() or len(self.tasks.running()) else ""
             self.speaker.say(prefix + task.reply)
@@ -860,8 +881,7 @@ class JarvisApp:
         self.refresh()
         if text:
             self.submit(text)
-            if self.tasks.running():
-                self.say_in_bubble(f"“{text.strip()}”\nOn it.", ms=6000)
+            self.refresh()
 
     # ------------------------------------------------------------------ requests
     def submit(self, text: str):

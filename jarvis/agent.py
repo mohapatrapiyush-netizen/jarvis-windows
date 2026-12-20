@@ -183,7 +183,7 @@ class Executor:
         s = self.settings
         if s.mode == "point" and name not in POINT_ALLOWED:
             raise PermissionError("Point mode is on: only pointing is allowed. Use mouse_move and explain instead.")
-        self.ui.status(describe(name, inp))
+        self.ui.status(describe(name, inp).capitalize() + "…")
         self.injecting.set()
         try:
             return self._run(name, inp)
@@ -338,7 +338,7 @@ class Agent:
             for turn in range(1, s.max_turns + 1):
                 if self.executor.stopped():
                     raise Stopped("Stopped.")
-                self.ui.status("Thinking..." if turn == 1 else "Checking...")
+                self.ui.status("Thinking…" if turn == 1 else f"Step {turn} · checking the screen…")
                 response = self.request()
                 self.last_activity = time.monotonic()
                 self.messages.append({"role": "assistant", "content": response.content})

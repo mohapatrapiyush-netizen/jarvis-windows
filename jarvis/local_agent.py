@@ -31,6 +31,9 @@ screenshot. Coordinates are [x, y] on a 0 to 1000 grid over the screenshot: [0, 
 Tips: to open an app, press the Windows key (key: ["win"]), type its name, then press Enter. Use keyboard \
 shortcuts when you can. If something didn't work after two tries, stop and say what blocked you.
 
+Keep going, one action at a time, until the whole task is finished. Don't stop to describe what you will do \
+next: do it with the tool. Only reply without calling the tool when the task is complete, or you are blocked.
+
 If the user only asked a question, answer it from the screenshot without calling the tool.
 
 Safety: before sending a message or email, buying, deleting, submitting a form or installing anything, stop and \
@@ -73,6 +76,20 @@ TOOL = {
         },
     },
 }
+
+
+CONTINUE = ("Continue the task: do the next step now with the computer_use tool. If the task is already "
+            "complete, reply with your final answer instead.")
+VERIFY = ("Look at the screenshot. Is the whole task finished? If not, continue with the computer_use tool. "
+          "If it is, reply with your final answer in one or two sentences.")
+INTENT_WORDS = ("i will ", "i'll ", "let me ", "next, ", "next i", "now i ", "i am going to", "i'm going to",
+                "first, ", "then i", "step 1")
+
+
+def sounds_unfinished(text: str) -> bool:
+    """A small model often says what it will do next instead of doing it."""
+    t = " " + text.lower().strip()
+    return any(w in t for w in INTENT_WORDS)
 
 
 class LocalUnavailable(RuntimeError):
@@ -288,11 +305,13 @@ class LocalAgent:
         self.messages.append({"role": "user", "content": text, "images": [img]})
         actions = 0
         last_text = ""
+        nudges = 0
+        verified = False
         try:
             for turn in range(1, s.max_turns + 1):
                 if self.executor.stopped():
                     raise Stopped("Stopped.")
-                self.ui.status("Thinking (local)..." if turn == 1 else "Checking (local)...")
+                self.ui.status("Thinking…" if turn == 1 else f"Step {turn} · checking the screen…")
                 msg = self.chat()
                 self.last_activity = time.monotonic()
                 content = (msg.get("content") or "").strip()
@@ -305,7 +324,22 @@ class LocalAgent:
                 if content:
                     last_text = content
                 if not calls:
-                    return Result(last_text or "Done.", turns=turn, actions=actions)
+                    # Small models stop early: push on when it only said what it would do, and check the
+                    # result once after it acted, so the loop runs until the task is really finished.
+                    nudge = None
+                    if s.mode != "point" and nudges < 3 and (not content or sounds_unfinished(content)):
+                        nudge = CONTINUE
+                    elif s.mode != "point" and actions and not verified:
+                        nudge, verified = VERIFY, True
+                    if nudge is None or turn == s.max_turns:
+                        return Result(last_text or "Done.", turns=turn, actions=actions)
+                    nudges += 1
+                    self.ui.status(f"Step {turn} · making sure it's finished…")
+                    with self.desktop.lock:
+                        img, shot_w, shot_h = self._shot()
+                    self._forget_old_screens()
+                    self.messages.append({"role": "user", "content": nudge, "images": [img]})
+                    continue
                 if content:
                     self.ui.status(content[:80])
                 results, done = self.run_calls(calls, shot_w, shot_h)
