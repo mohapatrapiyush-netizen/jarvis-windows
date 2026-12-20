@@ -170,6 +170,23 @@ sequenceDiagram
 - Stopping: the red Stop button (panel and bubble), ■ on a task, saying or typing "stop" / "cancel", Esc twice, or
   moving the mouse while Jarvis acts. Stop all also ends repeats.
 
+## Seeing what Jarvis is thinking
+
+Every step is written into the panel as it happens, under your request and above the answer:
+
+- 💭 reasoning. With Claude this is the summarized thinking (`thinking.display = "summarized"`). The local model
+  fills a required `reason` field in every `computer_use` call ("I see the Submit button, so I'll click it").
+- 💬 what the model says between actions, → each action it takes, and ⚠ a step that failed.
+
+Agents call `emit(ui, kind, text)`; `TaskUI.note` keeps the last 200 lines per task in `Task.trace` and passes them
+to the panel. The "💭 Thinking on/off" chip in the panel footer turns this off (setting `show_reasoning`).
+
+## Resizing the panel
+
+The expanded panel has resize handles on every edge and corner (it has no Windows frame, so these are our own,
+placed on top of the window). The size is saved as `panel_size` and comes back next time. The transcript takes
+whatever height is left, so the input and footer always stay visible. Smallest size: 480 × 400 (before scaling).
+
 ## Repeating tasks
 
 - `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"

@@ -24,6 +24,8 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 - **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
   running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
   based on a screenshot that another task has since changed.
+- **See what it is thinking.** Each step shows in the panel as it happens: 💭 its reasoning, → each action, ⚠ anything that failed. Turn it off with "💭 Thinking" in the footer.
+- **Resize the expanded panel** by dragging any edge or corner. It remembers the size.
 - **Steer or stop a running task.** While a task runs, what you type or say goes to it ("use Chrome instead",
   "skip that step") and it uses that at its next step. Pick **+ New task** above the box to start something else
   instead. Stop with the red **Stop** button in the panel or in the bubble by the orb, by saying "stop", or with

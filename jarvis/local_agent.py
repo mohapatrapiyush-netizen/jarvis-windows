@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Any
 
-from .agent import MUTATING, POINT_ALLOWED, Executor, NullUI, Result, Stopped, describe
+from .agent import MUTATING, POINT_ALLOWED, Executor, NullUI, Result, Stopped, describe, emit
 from .config import Settings
 from .desktop import Desktop
 
@@ -27,6 +27,9 @@ screenshot of their screen. This is their real computer.
 To do something on the screen, call the computer_use tool, one action per call. After each action you get a new \
 screenshot. Coordinates are [x, y] on a 0 to 1000 grid over the screenshot: [0, 0] is the top-left corner and \
 [1000, 1000] the bottom-right. Aim at the centre of the thing you want.
+
+In every tool call, fill in reason with one short sentence about what you see and why you are doing this \
+action. The user reads it to follow your thinking.
 
 Tips: to open an app, press the Windows key (key: ["win"]), type its name, then press Enter. Use keyboard \
 shortcuts when you can. If something didn't work after two tries, stop and say what blocked you.
@@ -53,6 +56,9 @@ TOOL = {
         "parameters": {
             "type": "object",
             "properties": {
+                "reason": {"type": "string",
+                           "description": "One short sentence: what you see on the screen and why you are "
+                                          "taking this action. Shown to the user."},
                 "action": {
                     "type": "string",
                     "enum": ["left_click", "double_click", "right_click", "mouse_move", "type", "key", "scroll",
@@ -72,7 +78,7 @@ TOOL = {
                 "amount": {"type": "integer", "description": "Scroll clicks, default 3."},
                 "seconds": {"type": "number"},
             },
-            "required": ["action"],
+            "required": ["reason", "action"],
         },
     },
 }
@@ -354,6 +360,10 @@ class LocalAgent:
                     if nudge is None or turn == s.max_turns:
                         return Result(last_text or "Done.", turns=turn, actions=actions)
                     nudges += 1
+                    if content:
+                        emit(self.ui, "say", content)
+                    emit(self.ui, "think", "Checking whether the task is really finished…" if nudge == VERIFY
+                         else "That isn't finished yet, so I'll keep going…")
                     self.ui.status(f"Step {turn} · making sure it's finished…")
                     with self.desktop.lock:
                         img, shot_w, shot_h = self._shot()
@@ -362,6 +372,7 @@ class LocalAgent:
                     continue
                 if content:
                     self.ui.status(content[:80])
+                    emit(self.ui, "say", content)
                 results, done = self.run_calls(calls, shot_w, shot_h)
                 actions += done
                 for c, r in zip(calls, results):
@@ -390,6 +401,9 @@ class LocalAgent:
                     args = json.loads(args)
                 except ValueError:
                     args = {}
+            if isinstance(args, dict) and args.get("reason"):
+                emit(self.ui, "think", args["reason"])
+                self.ui.status(str(args["reason"])[:80])
             try:
                 planned.append(to_action(args or {}, shot_w, shot_h))
             except Exception as e:
@@ -425,6 +439,7 @@ class LocalAgent:
                     raise
                 except Exception as e:
                     out.append(f"Error: {e}")
+                    emit(self.ui, "error", f"That didn't work: {e}")
                     failed = True
             if mutating:
                 self.desktop.version += 1

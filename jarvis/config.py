@@ -81,6 +81,8 @@ class Settings:
     avatar_x: int = -1
     avatar_y: int = -1
     panel_expanded: bool = False
+    panel_size: list = field(default_factory=list)  # [width, height] of the expanded panel, in pixels
+    show_reasoning: bool = True  # write what Jarvis is thinking and doing into the panel as it works
     # System
     hotkey: str = "ctrl+space"
     start_with_windows: bool = False
@@ -128,6 +130,10 @@ class Settings:
         self.opacity = max(0.6, min(float(self.opacity), 1.0))
         self.tts_rate = max(-50, min(int(self.tts_rate), 50))
         self.tts_pitch = max(-20, min(int(self.tts_pitch), 20))
+        if not (isinstance(self.panel_size, list) and len(self.panel_size) == 2
+                and all(isinstance(v, (int, float)) for v in self.panel_size)):
+            self.panel_size = []
+        self.panel_size = [int(v) for v in self.panel_size]
         if self.fast_mode and self.model not in FAST_MODE_MODELS:
             self.fast_mode = False
 

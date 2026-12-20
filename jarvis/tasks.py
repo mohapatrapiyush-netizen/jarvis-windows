@@ -28,6 +28,7 @@ class Task:
     reply: str = ""
     started: float = field(default_factory=time.monotonic)
     ended: float = 0.0
+    trace: list = field(default_factory=list)  # (seconds in, kind, text): what it thought and did, step by step
 
     @property
     def elapsed(self) -> int:
@@ -59,6 +60,19 @@ class TaskUI:
         if task:
             task.detail = text
         self.m.on_change()
+
+    def note(self, kind: str, text: str) -> None:
+        """One line of reasoning or action (think, say, act, error), shown in the panel as it happens."""
+        task = self.m.tasks.get(self.id)
+        if task is None:
+            return
+        if task.trace and task.trace[-1][1:] == (kind, text):
+            return  # the same line twice in a row adds nothing
+        task.trace.append((task.elapsed, kind, text))
+        del task.trace[:-200]
+        fn = getattr(self.m.app, "note", None)
+        if fn:
+            fn(task, kind, text)
 
     def point(self, x: int, y: int, label: str) -> None:
         self.m.app.point(x, y, f"#{self.id} {label}" if self.m.running_count() > 1 else label)

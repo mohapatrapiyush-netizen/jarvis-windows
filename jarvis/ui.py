@@ -190,6 +190,11 @@ class Panel:
         self.text.tag_configure("j", foreground=p.fg)
         self.text.tag_configure("err", foreground=p.danger)
         self.text.tag_configure("sys", foreground=p.muted, font=SMALL_FONT, spacing1=6)
+        self.text.tag_configure("think", foreground=p.muted, font=("Segoe UI", 9, "italic"), lmargin1=6,
+                                lmargin2=22, spacing1=3)
+        self.text.tag_configure("act", foreground=p.accent2, font=SMALL_FONT, lmargin1=6, lmargin2=22, spacing1=1)
+        self.text.tag_configure("note_err", foreground=p.danger, font=SMALL_FONT, lmargin1=6, lmargin2=22,
+                                spacing1=1)
         self.text.configure(state="disabled")
 
         # tasks
@@ -220,6 +225,9 @@ class Panel:
         self.draw_mic(False)
         self.entry = tk.Text(box, height=1, bg=p.surface, fg=p.fg, insertbackground=p.accent, relief="flat",
                              font=BODY_FONT, wrap="word", highlightthickness=0, borderwidth=0, padx=6, pady=8)
+        send = tk.Label(box, text="➤", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 14), cursor="hand2")
+        send.pack(side="right", padx=10)
+        send.bind("<Button-1>", lambda _e: self._enter(None))
         self.entry.pack(side="left", fill="both", expand=True)
         self.entry.bind("<Return>", self._enter)
         self.entry.bind("<Shift-Return>", lambda _e: None)
@@ -228,9 +236,6 @@ class Panel:
         self.entry.bind("<Escape>", lambda _e: app.minimize())
         self.entry.bind("<FocusIn>", lambda _e: self._placeholder(False))
         self.entry.bind("<FocusOut>", lambda _e: self._placeholder(True))
-        send = tk.Label(box, text="➤", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 14), cursor="hand2")
-        send.pack(side="right", padx=10)
-        send.bind("<Button-1>", lambda _e: self._enter(None))
         self._ph = False
         self._placeholder(True)
 
@@ -246,10 +251,41 @@ class Panel:
         self.model_lbl = tk.Label(f, bg=p.bg, fg=p.muted, font=SMALL_FONT, cursor="hand2")
         self.model_lbl.pack(side="right")
         self.model_lbl.bind("<Button-1>", self._model_menu)
+        self.think_chip = tk.Label(f, text="💭 Thinking", bg=p.bg, font=SMALL_FONT, cursor="hand2", padx=6)
+        self.think_chip.pack(side="right")
+        self.think_chip.bind("<Button-1>", lambda _e: app.toggle_reasoning())
         newc = tk.Label(f, text="New chat", bg=p.bg, fg=p.muted, font=SMALL_FONT, cursor="hand2")
         newc.pack(side="right", padx=10)
         newc.bind("<Button-1>", lambda _e: app.new_conversation())
         self.refresh_footer()
+
+        # Resize handles on the edges and corners (the window has no OS frame). Made last so they sit on top.
+        self.grips: list[tk.Frame] = []
+        g = app.px(6)
+        c = app.px(14)
+        specs = [
+            ("n", "size_ns", dict(relx=0, rely=0, relwidth=1, height=g)),
+            ("s", "size_ns", dict(relx=0, rely=1, y=-g, relwidth=1, height=g)),
+            ("w", "size_we", dict(relx=0, rely=0, width=g, relheight=1)),
+            ("e", "size_we", dict(relx=1, x=-g, rely=0, width=g, relheight=1)),
+            ("nw", "size_nw_se", dict(relx=0, rely=0, width=c, height=c)),
+            ("se", "size_nw_se", dict(relx=1, rely=1, x=-c, y=-c, width=c, height=c)),
+            ("ne", "size_ne_sw", dict(relx=1, rely=0, x=-c, width=c, height=c)),
+            ("sw", "size_ne_sw", dict(relx=0, rely=1, y=-c, width=c, height=c)),
+        ]
+        for side, cursor, place in specs:
+            grip = tk.Frame(w, bg=p.bg, cursor=cursor,
+                            highlightthickness=0)
+            grip.place_info_spec = place
+            grip.bind("<ButtonPress-1>", lambda e, sd=side: self._resize_start(e, sd))
+            grip.bind("<B1-Motion>", self._resize_move)
+            grip.bind("<ButtonRelease-1>", lambda _e: self._resize_end())
+            self.grips.append(grip)
+        # a small visible handle in the bottom-right corner
+        self.corner = tk.Label(w, text="◢", bg=p.bg, fg=p.muted, font=("Segoe UI Symbol", 8), cursor="size_nw_se")
+        self.corner.bind("<ButtonPress-1>", lambda e: self._resize_start(e, "se"))
+        self.corner.bind("<B1-Motion>", self._resize_move)
+        self.corner.bind("<ButtonRelease-1>", lambda _e: self._resize_end())
 
         self.hwnd = hwnd_of(w)
         ex_style(self.hwnd, add=WS_EX_TOOLWINDOW, remove=WS_EX_APPWINDOW)
@@ -398,6 +434,8 @@ class Panel:
             on = mode == s.mode
             chip.configure(bg=p.accent if on else p.surface2, fg=p.on_accent if on else p.muted)
         fast = " ⚡" if s.fast_mode else ""
+        self.think_chip.configure(fg=p.accent if s.show_reasoning else p.muted,
+                                  text="💭 Thinking on" if s.show_reasoning else "💭 Thinking off")
         if self.app.tasks.use_local():
             name = s.local_target()[2].split("/")[-1].split(":")[0]
             self.model_lbl.configure(text=f"Local · {name} ▾")
@@ -405,13 +443,73 @@ class Panel:
             self.model_lbl.configure(text=f"{SHORT_MODEL.get(s.model, s.model)}{fast} ▾")
 
     # ------------------------------------------------------------------ layout
+    MIN_W, MIN_H = 480, 400  # smallest expanded size, before DPI scaling
+
     def apply_size(self):
         self.text.configure(height=16 if self.expanded else 6)
         self.expand_btn.configure(text="⤡" if self.expanded else "⤢")
         self.win.update_idletasks()
-        width = self.app.px(640 if self.expanded else 470)
-        self.win.geometry(f"{width}x{self.win.winfo_reqheight()}")
+        size = self.app.settings.panel_size
+        if self.expanded and size:
+            # A fixed size: let the transcript take whatever room is left, so the input never gets cut off.
+            self.text.configure(height=3)
+            left, top, vw, vh = virtual_screen()
+            width = max(self.app.px(self.MIN_W), min(size[0], vw))
+            height = max(self.app.px(self.MIN_H), min(size[1], vh))
+            self.win.geometry(f"{width}x{height}")
+        else:
+            width = self.app.px(640 if self.expanded else 470)
+            self.win.geometry(f"{width}x{self.win.winfo_reqheight()}")
         self.confirm_text.configure(wraplength=width - 60)
+        self._show_grips(self.expanded)
+
+    def _show_grips(self, on: bool):
+        for grip in self.grips:
+            if on:
+                grip.place(**grip.place_info_spec)
+                grip.lift()
+            else:
+                grip.place_forget()
+        if on:
+            self.corner.place(relx=1, rely=1, x=-self.app.px(16), y=-self.app.px(16))
+            self.corner.lift()
+        else:
+            self.corner.place_forget()
+
+    def _resize_start(self, e, side: str):
+        w = self.win
+        self._resize = (side, e.x_root, e.y_root, w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height())
+
+    def _resize_move(self, e):
+        if not getattr(self, "_resize", None):
+            return
+        side, x0, y0, wx, wy, ww, wh = self._resize
+        dx, dy = e.x_root - x0, e.y_root - y0
+        min_w, min_h = self.app.px(self.MIN_W), self.app.px(self.MIN_H)
+        x, y, width, height = wx, wy, ww, wh
+        if "e" in side:
+            width = max(min_w, ww + dx)
+        if "s" in side:
+            height = max(min_h, wh + dy)
+        if "w" in side:
+            width = max(min_w, ww - dx)
+            x = wx + ww - width
+        if "n" in side:
+            height = max(min_h, wh - dy)
+            y = wy + wh - height
+        self.text.configure(height=3)  # the transcript fills the rest, so the input never gets cut off
+        self.win.geometry(f"{width}x{height}+{x}+{y}")
+        self.confirm_text.configure(wraplength=width - 60)
+        self.app.panel_moved = True
+
+    def _resize_end(self):
+        if not getattr(self, "_resize", None):
+            return
+        self._resize = None
+        s = self.app.settings
+        s.panel_size = [self.win.winfo_width(), self.win.winfo_height()]
+        s.save()
+        self.app.save_panel_position()
 
     def toggle_expand(self):
         self.expanded = not self.expanded
@@ -447,6 +545,20 @@ class Panel:
         if int(t.index("end-1c").split(".")[0]) > 400:
             t.delete("1.0", "100.0")
         t.see("end")
+        t.configure(state="disabled")
+
+    def add_note(self, kind: str, text: str, prefix: str = ""):
+        """One line of Jarvis's reasoning (think/say), an action (act) or a failed step (error)."""
+        t = self.text
+        at_end = t.yview()[1] >= 0.999
+        glyph, tag = {"think": ("💭", "think"), "say": ("💬", "think"), "act": ("→", "act"),
+                      "error": ("⚠", "note_err")}.get(kind, ("·", "think"))
+        t.configure(state="normal")
+        t.insert("end", f"{prefix}{glyph} {text}\n", tag)
+        if int(t.index("end-1c").split(".")[0]) > 400:
+            t.delete("1.0", "100.0")
+        if at_end:
+            t.see("end")  # don't yank the view down while someone is reading further up
         t.configure(state="disabled")
 
     def render_tasks(self, tasks: list[Task]):
@@ -712,6 +824,25 @@ class JarvisApp:
 
     def task_done(self, task: Task):
         self.post(self._task_done, task)
+
+    def note(self, task: Task, kind: str, text: str):
+        """A running task's reasoning or action (worker thread): write it into the panel as it happens."""
+        if self.settings.show_reasoning:
+            self.post(self._note, task.id, kind, text)
+
+    def _note(self, task_id: int, kind: str, text: str):
+        if not self.panel:
+            return
+        prefix = f"#{task_id} " if self.tasks.running_count() > 1 else ""
+        self.panel.add_note(kind, text, prefix)
+
+    def toggle_reasoning(self):
+        s = self.settings
+        s.show_reasoning = not s.show_reasoning
+        s.save()
+        self.panel.refresh_footer()
+        self.notify("I'll write what I'm thinking and doing here as I work." if s.show_reasoning
+                    else "Okay, I'll only show my answers.")
 
     # ------------------------------------------------------------------ UI-thread reactions
     def refresh(self):

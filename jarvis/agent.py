@@ -135,6 +135,17 @@ PAUSE_STILL_SECONDS = 3.0
 PAUSE_LIMIT = 600  # seconds
 
 
+def emit(ui, kind: str, text: str) -> None:
+    """Send one line of Jarvis's reasoning to the UI: kind is think, say, act or error. Optional for UIs."""
+    fn = getattr(ui, "note", None)
+    text = " ".join(str(text or "").split())
+    if fn and text:
+        try:
+            fn(kind, text)
+        except Exception:
+            pass
+
+
 class Executor:
     """Runs one computer-toolset call on this PC."""
 
@@ -213,6 +224,8 @@ class Executor:
         if s.mode == "point" and name not in POINT_ALLOWED:
             raise PermissionError("Point mode is on: only pointing is allowed. Use mouse_move and explain instead.")
         self.ui.status(describe(name, inp).capitalize() + "…")
+        if name not in ("screenshot", "zoom"):
+            emit(self.ui, "act", describe(name, inp).capitalize())
         self.injecting.set()
         try:
             return self._run(name, inp)
@@ -346,7 +359,7 @@ class Agent:
             system=system,
             tools=[{"type": "computer_toolset_20260801"}],
             messages=self.messages,
-            thinking={"type": "adaptive"},
+            thinking={"type": "adaptive", "display": "summarized"},
             output_config={"effort": s.effort},
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
@@ -391,6 +404,9 @@ class Agent:
                 self.last_activity = time.monotonic()
                 self.messages.append({"role": "assistant", "content": response.content})
                 texts = [field(b, "text", "") for b in response.content if field(b, "type") == "text"]
+                for b in response.content:
+                    if field(b, "type") == "thinking":
+                        emit(self.ui, "think", field(b, "thinking", ""))
                 if any(t.strip() for t in texts):
                     last_text = " ".join(t.strip() for t in texts if t.strip())
                 stop_reason = field(response, "stop_reason")
@@ -404,6 +420,8 @@ class Agent:
                     return Result(last_text or "Done.", turns=turn, actions=actions)
                 if last_text:
                     self.ui.status(last_text)
+                if any(t.strip() for t in texts):
+                    emit(self.ui, "say", last_text)
                 results, n = self.run_calls(calls)
                 actions += n
                 self.messages.append({"role": "user", "content": results})
@@ -463,6 +481,7 @@ class Agent:
                 raise
             except Exception as err:  # report to the model, skip the rest of the batch
                 results.append(self._result(c, f"Error: {err}", True))
+                emit(self.ui, "error", f"That didn't work: {err}")
                 failed = True
         return results, done
 

@@ -147,7 +147,7 @@ def test_failure_skips_rest_of_batch_and_request_shape(monkeypatch):
     req = client.requests[0]
     assert req["model"] == "claude-opus-5-5"
     assert req["tools"] == [{"type": "computer_toolset_20260801"}]
-    assert req["thinking"] == {"type": "adaptive"} and req["output_config"] == {"effort": "medium"}
+    assert req["thinking"] == {"type": "adaptive", "display": "summarized"} and req["output_config"] == {"effort": "medium"}
     assert req["fallbacks"] == "default"
     assert "speed" not in req
 
@@ -658,3 +658,66 @@ def test_parse_loop_phrasings():
     assert parse("loop: refresh the page") == ("refresh the page", 0, None)
     assert parse("refresh the page continuously") == ("refresh the page", 0, None)
     assert parse("looping through the files, open each") is None
+
+
+class NoteUI(RecUI):
+    def __init__(self):
+        super().__init__()
+        self.notes = []
+
+    def note(self, kind, text):
+        self.notes.append((kind, text))
+
+
+def test_local_reasoning_is_shown(no_real_input):
+    from jarvis.local_agent import TOOL, LocalAgent
+
+    assert TOOL["function"]["parameters"]["required"][0] == "reason"
+    call = click_call(500, 500)
+    call["function"]["arguments"]["reason"] = "I see the Submit button, so I'll click it."
+    http = FakeOllama([{"content": "", "tool_calls": [call]}, {"content": "Done."}, {"content": "Submitted."}])
+    ui = NoteUI()
+    LocalAgent(Settings(), FakeScreen(), ui=ui, http=http).run("submit it")
+    kinds = [k for k, _ in ui.notes]
+    assert ("think", "I see the Submit button, so I'll click it.") in ui.notes
+    assert "act" in kinds and kinds.index("think") < kinds.index("act")
+
+
+def test_claude_thinking_is_shown(no_real_input):
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[
+            {"type": "thinking", "thinking": "The quiz needs the second option.", "signature": "x"},
+            {"type": "text", "text": "Picking the second option."},
+            tu(1, "left_click", coordinate=[10, 10])]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "Done."}]),
+    ])
+    ui = NoteUI()
+    a = Agent(Settings(), FakeScreen(), ui=ui, client=client)
+    a.run("pick it")
+    assert client.requests[0]["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert ("think", "The quiz needs the second option.") in ui.notes
+    assert ("say", "Picking the second option.") in ui.notes
+    assert any(k == "act" for k, _ in ui.notes)
+
+
+def test_task_trace_records_reasoning():
+    from jarvis.tasks import TaskUI
+
+    task = SimpleNamespace(trace=[], elapsed=3)
+    seen = []
+    m = SimpleNamespace(tasks={1: task}, app=SimpleNamespace(note=lambda t, k, x: seen.append((k, x))))
+    ui = TaskUI(m, 1)
+    ui.note("think", "Looking for the button")
+    ui.note("think", "Looking for the button")  # repeats are dropped
+    ui.note("act", "Left click")
+    assert task.trace == [(3, "think", "Looking for the button"), (3, "act", "Left click")]
+    assert seen == [("think", "Looking for the button"), ("act", "Left click")]
+
+
+def test_panel_size_setting_is_validated():
+    s = Settings(panel_size=[900.0, 700])
+    s.validate()
+    assert s.panel_size == [900, 700]
+    s = Settings(panel_size="big")
+    s.validate()
+    assert s.panel_size == []
