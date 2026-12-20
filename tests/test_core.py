@@ -125,6 +125,7 @@ def tu(i, name, **inp):
 
 
 def test_failure_skips_rest_of_batch_and_request_shape(monkeypatch):
+    fake_cursor(monkeypatch)
     clicks = []
     monkeypatch.setattr(inputs, "click", lambda *a, **k: clicks.append(a))
     monkeypatch.setattr(inputs, "glide_to", lambda x, y, d=0.12: inputs.move_to(x, y))
@@ -176,21 +177,46 @@ def test_confirm_mode_declined_runs_nothing(monkeypatch):
     assert ui.asked == ['type "hello"'] and not called
 
 
-def test_takeover_stops_and_closes_open_calls(monkeypatch):
+def fake_cursor(monkeypatch):
+    """A pretend mouse pointer, so tests never move the real one."""
+    pos = [0, 0]
+    monkeypatch.setattr(inputs, "move_to", lambda x, y: pos.__setitem__(slice(None), [int(x), int(y)]))
+    monkeypatch.setattr(inputs, "cursor_pos", lambda: tuple(pos))
+    return pos
+
+
+def test_takeover_pauses_then_carries_on(monkeypatch):
+    fake_cursor(monkeypatch)
     monkeypatch.setattr(inputs, "glide_to", lambda x, y, d=0.12: inputs.move_to(x, y))
     monkeypatch.setattr(inputs, "click", lambda *a, **k: None)
+    monkeypatch.setattr(inputs, "press_combo", lambda *a, **k: None)
+    monkeypatch.setattr(agent_mod, "PAUSE_STILL_SECONDS", 0.0)
+    monkeypatch.setattr(inputs, "type_text", lambda *a, **k: inputs.move_to(2000, 1500))  # the person grabs the mouse
+    client = ScriptClient([
+        SimpleNamespace(stop_reason="tool_use", content=[
+            tu(1, "left_click", coordinate=[10, 10]), tu(2, "type", text="x"), tu(3, "key", text="Return")]),
+        SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "done"}]),
+    ])
+    ui = RecUI()
+    a = Agent(Settings(), FakeScreen(), ui=ui, client=client)
+    r = a.run("go")
+    assert r.ok and r.text == "done"
+    assert any(s.startswith("Paused while you use the mouse") for s in ui.statuses)
+    assert not a.desktop.stop_all.is_set()
 
-    def user_moves_mouse(*a, **k):
-        inputs.move_to(2000, 1500)  # the person grabs the mouse
 
-    monkeypatch.setattr(inputs, "type_text", user_moves_mouse)
+def test_stop_closes_open_calls(monkeypatch):
+    fake_cursor(monkeypatch)
+    monkeypatch.setattr(inputs, "glide_to", lambda x, y, d=0.12: inputs.move_to(x, y))
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: None)
     client = ScriptClient([
         SimpleNamespace(stop_reason="tool_use", content=[
             tu(1, "left_click", coordinate=[10, 10]), tu(2, "type", text="x"), tu(3, "key", text="Return")]),
     ])
     a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    monkeypatch.setattr(inputs, "type_text", lambda *a_, **k: a.desktop.stop_all.set())  # Esc twice mid-task
     r = a.run("go")
-    assert not r.ok and "moved the mouse" in r.text
+    assert not r.ok and "Stopped" in r.text
     assert a.messages[-1]["role"] == "user"
     assert len(a.messages[-1]["content"]) == 3
     # A follow-up merges into that user turn instead of adding a second one.
@@ -591,3 +617,44 @@ def test_task_manager_steer_and_stop_words():
     m = TaskManager(Settings(demo=True), FakeScreen(), App(), client_factory=DemoClient)
     assert m.steer(99, "x") is False  # nothing to steer
     assert "stop" in STOP_WORDS and "cancel" in STOP_WORDS
+
+
+def test_moving_the_mouse_pauses_then_carries_on(monkeypatch):
+    """Nudging the mouse mid-task must not cancel the task (or a repeat): wait until it's still, then go on."""
+    from jarvis.desktop import Desktop
+
+    monkeypatch.setattr(agent_mod, "PAUSE_STILL_SECONDS", 0.5)
+    monkeypatch.setattr(agent_mod.time, "sleep", lambda s: None)
+    clock = [0.0]
+
+    def mono():
+        clock[0] += 0.2
+        return clock[0]
+
+    monkeypatch.setattr(agent_mod.time, "monotonic", mono)
+    path = iter([(100, 100), (300, 300), (500, 500)])
+    last = [(500, 500)]
+    monkeypatch.setattr(inputs, "cursor_pos", lambda: last.__setitem__(0, next(path, last[0])) or last[0])
+    desktop = Desktop()
+    desktop.expected_cursor = (10, 10)
+    ui = RecUI()
+    ex = Executor(FakeScreen(), Settings(), ui, threading.Event(), desktop)
+    ex.check_stop()  # returns instead of raising
+    assert not desktop.stop_all.is_set()
+    assert desktop.expected_cursor is None
+    assert ui.statuses[0].startswith("Paused while you use the mouse")
+    assert ui.statuses[-1] == "Carrying on…"
+
+    desktop.expected_cursor = (10, 10)
+    desktop.stop_all.set()  # Esc twice still stops it
+    with pytest.raises(agent_mod.Stopped):
+        ex.check_stop()
+
+
+def test_parse_loop_phrasings():
+    from jarvis.repeat import parse
+
+    assert parse("open notepad in loop") == ("open notepad", 0, None)
+    assert parse("loop: refresh the page") == ("refresh the page", 0, None)
+    assert parse("refresh the page continuously") == ("refresh the page", 0, None)
+    assert parse("looping through the files, open each") is None

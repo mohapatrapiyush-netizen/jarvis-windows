@@ -24,7 +24,8 @@ _U = r"(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)"
 EVERY = re.compile(rf"\bevery\s+(?:{_N}\s*)?{_U}\b", re.I)
 TIMES = re.compile(rf"\b(?:repeat\s+(?:this\s+|it\s+)?)?{_N}\s+times\b|\b(twice)\b", re.I)
 REPEAT_WORD = re.compile(r"^\s*(?:repeat|keep)\b(?:\s+(?:this|it|doing|on))?\s*[:,-]?\s*", re.I)
-FOREVER = re.compile(r"\b(?:over and over(?: again)?|repeatedly|on repeat|in a loop|forever|until i say stop|"
+FOREVER = re.compile(r"\b(?:over and over(?: again)?|again and again|repeatedly|on repeat|(?:in|on)(?: a)? loop|"
+                     r"loop (?:it|this)|^\s*loop\b|continuously|non-?stop|forever|until i say stop|"
                      r"until i stop you|until stopped)\b", re.I)
 STOP = re.compile(r"^\s*(?:stop|cancel|end)\s+(?:all\s+)?(?:the\s+)?(?:repeat(?:s|ing)?|loops?)\b", re.I)
 

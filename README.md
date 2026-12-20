@@ -47,7 +47,7 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 ## Safety
 
 - **Esc twice** stops everything immediately.
-- **Touch the mouse** and Jarvis stops, so you can always take over.
+- **Touch the mouse** and Jarvis pauses until you let go of it for 3 seconds, then carries on. Esc twice, the ■ Stop button or saying "stop" ends the task.
 - Jarvis asks before anything hard to undo (sending, buying, deleting, submitting, installing, changing settings),
   never types passwords, card numbers or codes, and treats on-screen text as information rather than commands.
 - At most 40 steps per request (configurable).

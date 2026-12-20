@@ -130,6 +130,11 @@ class Result:
     actions: int = 0
 
 
+PAUSED_NOTE = "Paused while you use the mouse. I'll carry on when it's still for 3 s (Esc twice to stop)…"
+PAUSE_STILL_SECONDS = 3.0
+PAUSE_LIMIT = 600  # seconds
+
+
 class Executor:
     """Runs one computer-toolset call on this PC."""
 
@@ -158,8 +163,32 @@ class Executor:
         if self.stopped():
             raise Stopped("Stopped.")
         if self.desktop.took_over():
-            self.desktop.stop_all.set()
-            raise Stopped("Paused because you moved the mouse. Ask again when you're ready.")
+            self.wait_for_mouse()
+
+    def wait_for_mouse(self) -> None:
+        """You moved the mouse while I was working: pause until it has been still for a moment, then carry on.
+
+        Only Esc twice, the Stop button or "stop" cancel a task. Moving the mouse just pauses it, so long tasks
+        and repeats aren't lost when you nudge the mouse.
+        """
+        self.ui.status(PAUSED_NOTE)
+        last = inputs.cursor_pos()
+        still_since = time.monotonic()
+        give_up = time.monotonic() + PAUSE_LIMIT
+        while True:
+            if self.stopped():
+                raise Stopped("Stopped.")
+            if time.monotonic() > give_up:
+                raise Stopped("I paused because you were using the mouse and waited 10 minutes. "
+                              "Ask again when you're ready.")
+            time.sleep(0.2)
+            now = inputs.cursor_pos()
+            if abs(now[0] - last[0]) > 3 or abs(now[1] - last[1]) > 3:
+                last, still_since = now, time.monotonic()
+            elif time.monotonic() - still_since >= PAUSE_STILL_SECONDS:
+                break
+        self.expected_cursor = None  # start fresh from wherever you left the pointer
+        self.ui.status("Carrying on…")
 
     def xy(self, coord) -> tuple[int, int]:
         if not coord or len(coord) != 2:

@@ -174,7 +174,7 @@ sequenceDiagram
 
 - `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"
   sets the interval (never less than 10 seconds), "repeat N times" or "N times:" sets the count, and "over and over",
-  "repeatedly", "in a loop" or "until I say stop" mean until stopped (capped at 500 runs). With no interval, runs go
+  "repeatedly", "in a loop", "in loop", "loop: …", "continuously", "again and again" or "until I say stop" mean until stopped (capped at 500 runs). With no interval, runs go
   back to back. "Press tab twice" stays a single task.
 - `Repeater.tick()` runs once a second on the UI thread. Each run is an ordinary task with a fresh conversation. A
   run only starts once the previous run of the same repeat has finished, so runs never pile up.
@@ -188,7 +188,7 @@ sequenceDiagram
   every action batch, and Point mode only points without clicking.
 - **No secrets.** Claude is told never to type passwords, card numbers or one-time codes.
 - **On-screen text is data.** Instructions found in web pages or emails are ignored and reported.
-- **You stay in control.** Moving the mouse yourself while a task is acting stops it, so you can take over at any time. Pressing Esc twice stops every task.
+- **You stay in control.** Moving the mouse yourself while a task is acting pauses it (status "Paused while you use the mouse"). It carries on once the mouse has been still for 3 seconds, and gives up after 10 minutes. Pausing never cancels a task or a repeat. Esc twice, the ■ Stop button or "stop" stops every task.
 - **Jarvis can't click itself.** Its windows are hidden from its own screenshots and become click-through while a
   task is using the mouse.
 
