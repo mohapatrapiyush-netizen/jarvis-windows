@@ -11,7 +11,7 @@ from . import APP_NAME
 KEYRING_SERVICE = "Jarvis-Anthropic"
 KEYRING_USER = "api-key"
 
-MODES = ("act", "confirm", "point")
+MODES = ("chat", "act", "confirm", "point")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODELS = {
     "claude-opus-5-5": "Opus 5.5 (best balance)",

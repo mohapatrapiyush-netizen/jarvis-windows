@@ -137,6 +137,21 @@ class Http:
     def get(self, url: str, timeout: float = 30) -> "Http.Response":
         return self.request("GET", url, None, timeout)
 
+    def stream(self, method: str, url: str, body=None, timeout: float = 300):
+        """Yield the response line by line as it arrives (streamed replies)."""
+        import urllib.error
+        import urllib.request
+
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                for raw in r:
+                    yield raw.decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            raise LocalUnavailable(f"The local server said: {e.read().decode('utf-8', 'replace')[:200]}") from e
+
 
 VISION_HINTS = ("-vl", "vl-", "vl:", "vision", "llava", "gemma3", "gemma-3", "gemma4", "gemma-4", "pixtral",
                 "minicpm-v", "moondream", "qwen2.5vl", "mistral-small3")
@@ -254,12 +269,26 @@ def to_action(args: dict, shot_w: int, shot_h: int) -> tuple[str, dict]:
     raise ValueError(f"Unknown action {a!r}")
 
 
+def _media(b64: str) -> str:
+    return "image/jpeg" if b64.startswith("/9j/") else "image/png"
+
+
+def to_ollama(m: dict) -> dict:
+    """One message in Ollama's format: attachment pictures stay for the whole task, screenshots don't."""
+    if not m.get("attached_images"):
+        return m
+    out = {k: v for k, v in m.items() if k != "attached_images"}
+    out["images"] = [*m["attached_images"], *m.get("images", [])]
+    return out
+
+
 def to_openai(m: dict) -> dict:
     """One message from our (Ollama-style) history in OpenAI chat format."""
     role = m.get("role")
-    if role == "user" and m.get("images"):
+    images = [*m.get("attached_images", []), *m.get("images", [])]
+    if role == "user" and images:
         parts: list[dict] = [{"type": "text", "text": m.get("content") or ""}]
-        parts += [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + b}} for b in m["images"]]
+        parts += [{"type": "image_url", "image_url": {"url": "data:" + _media(b) + ";base64," + b}} for b in images]
         return {"role": "user", "content": parts}
     if role == "assistant" and m.get("tool_calls"):
         calls = []
@@ -294,6 +323,7 @@ class LocalAgent:
         self.messages: list[dict] = []
         self.last_activity = 0.0
         self._steer: list[str] = []
+        self._steer_files: list = []
         self._steer_lock = threading.Lock()
 
     # -- interface shared with Agent
@@ -301,9 +331,15 @@ class LocalAgent:
         self._http = None
 
     # -- steering: messages from the user while the task runs, used at the next step
-    def steer(self, text: str) -> None:
+    def steer(self, text: str, attachments: list | None = None) -> None:
         with self._steer_lock:
             self._steer.append(text.strip())
+            self._steer_files += list(attachments or [])
+
+    def take_steer_files(self) -> list:
+        with self._steer_lock:
+            files, self._steer_files = self._steer_files, []
+        return files
 
     def take_steer(self) -> str:
         with self._steer_lock:
@@ -329,7 +365,7 @@ class LocalAgent:
             return self._chat_openai(system, url, model)
         body = {
             "model": model,
-            "messages": [{"role": "system", "content": system}, *self.messages],
+            "messages": [{"role": "system", "content": system}, *[to_ollama(m) for m in self.messages]],
             "tools": [TOOL],
             "stream": False,
             "keep_alive": "15m",
@@ -380,8 +416,9 @@ class LocalAgent:
                 m.pop("images")
                 m["content"] = (m.get("content") or "") + " [old screenshot removed]"
 
-    def run(self, text: str) -> Result:
+    def run(self, text: str, attachments: list | None = None) -> Result:
         s = self.settings
+        atts = list(attachments or [])
         self.stop.clear()
         if not self.parallel():
             self.desktop.stop_all.clear()
@@ -392,7 +429,16 @@ class LocalAgent:
         with self.desktop.lock:
             img, shot_w, shot_h = self._shot()
         self._forget_old_screens()
-        self.messages.append({"role": "user", "content": text, "images": [img]})
+        from .attachments import describe
+
+        docs = [a.local_text() for a in atts if a.kind != "image"]
+        lead = describe(atts)
+        first = {"role": "user", "content": "\n\n".join([*docs, (lead + " " if lead else "") + text]),
+                 "images": [img]}
+        pics = [a.data_b64 for a in atts if a.kind == "image"]
+        if pics:
+            first["attached_images"] = pics  # kept for the whole task, unlike old screenshots
+        self.messages.append(first)
         actions = 0
         last_text = ""
         nudges = 0
@@ -403,8 +449,15 @@ class LocalAgent:
                     raise Stopped("Stopped.")
                 self.ui.status("Thinking…" if turn == 1 else f"Step {turn} · checking the screen…")
                 note = self.take_steer()
+                files = self.take_steer_files()
                 if note and self.messages and self.messages[-1]["role"] == "user":
-                    self.messages[-1]["content"] = (self.messages[-1].get("content") or "") + "\n\n" + note
+                    docs = "\n\n".join(a.local_text() for a in files if a.kind != "image")
+                    self.messages[-1]["content"] = ((self.messages[-1].get("content") or "") + "\n\n" + note
+                                                    + ("\n\n" + docs if docs else ""))
+                    pics = [a.data_b64 for a in files if a.kind == "image"]
+                    if pics:
+                        self.messages[-1]["attached_images"] = [*self.messages[-1].get("attached_images", []),
+                                                                *pics]
                     self.ui.status(f"Step {turn} · taking your update into account…")
                     nudges = 0
                 msg = self.chat()

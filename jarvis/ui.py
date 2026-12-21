@@ -168,6 +168,7 @@ class Panel:
         btns = tk.Frame(h, bg=p.bg)
         btns.pack(side="right")
         self.expand_btn = self._icon(btns, "⤡" if self.expanded else "⤢", self.toggle_expand, "Expand")
+        self.history_btn = self._icon(btns, "🕘", lambda: app.history_menu(self.history_btn))
         for glyph, cmd in (("⚙", app.open_settings), ("—", app.minimize), ("✕", app.minimize)):
             self._icon(btns, glyph, cmd)
         btns.winfo_children()[0].pack_configure()
@@ -190,6 +191,26 @@ class Panel:
         self.text.tag_configure("j", foreground=p.fg)
         self.text.tag_configure("err", foreground=p.danger)
         self.text.tag_configure("sys", foreground=p.muted, font=SMALL_FONT, spacing1=6)
+        mono = ("Cascadia Mono", 10)
+        code_bg = blend(p.bg, p.fg, 0.08)
+        self.text.tag_configure("b", font=("Segoe UI Semibold", 11))
+        self.text.tag_configure("i", font=("Segoe UI", 11, "italic"))
+        self.text.tag_configure("h", font=("Segoe UI Semibold", 13), foreground=p.accent, spacing1=6, spacing3=2)
+        self.text.tag_configure("code", font=mono, background=code_bg, foreground=p.accent2)
+        self.text.tag_configure("codeblock", font=mono, background=code_bg, lmargin1=10, lmargin2=10, rmargin=10)
+        for depth in range(4):
+            self.text.tag_configure(f"bullet{depth}", lmargin1=6 + depth * 18, lmargin2=20 + depth * 18)
+        self.text.tag_configure("muted", foreground=p.muted)
+        self.text.tag_configure("link", foreground=p.accent, underline=True)
+        self.text.tag_bind("link", "<Enter>", lambda _e: self.text.configure(cursor="hand2"))
+        self.text.tag_bind("link", "<Leave>", lambda _e: self.text.configure(cursor="arrow"))
+        self.text.tag_bind("link", "<Button-1>", self._open_link)
+        self.text.tag_configure("files", foreground=p.muted, font=SMALL_FONT)
+        self.text.tag_configure("copy", foreground=p.muted, font=SMALL_FONT)
+        self.text.tag_configure("stream", foreground=p.fg)
+        self.text.bind("<Control-c>", lambda _e: self._copy_selection())
+        self.text.bind("<Button-3>", self._transcript_menu)
+        self._copy_n = 0
         self.text.tag_configure("think", foreground=p.muted, font=("Segoe UI", 9, "italic"), lmargin1=6,
                                 lmargin2=22, spacing1=3)
         self.text.tag_configure("act", foreground=p.accent2, font=SMALL_FONT, lmargin1=6, lmargin2=22, spacing1=1)
@@ -215,6 +236,10 @@ class Panel:
         self._target_auto = True  # follow the running task until the person picks
         self.steer_bar = tk.Frame(w, bg=p.bg)
 
+        # attachments waiting to go with the next message
+        self.pending: list = []
+        self.attach_bar = tk.Frame(w, bg=p.bg)
+
         # input
         box = self.input_box = tk.Frame(w, bg=p.surface, highlightthickness=1, highlightbackground=p.border)
         box.pack(fill="x", padx=14, pady=(10, 8))
@@ -228,11 +253,20 @@ class Panel:
         send = tk.Label(box, text="➤", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 14), cursor="hand2")
         send.pack(side="right", padx=10)
         send.bind("<Button-1>", lambda _e: self._enter(None))
+        for glyph, tip, cmd in (("📷", "Attach a picture of my screen", self.attach_screen),
+                                ("📎", "Attach files or pictures", self.attach_files)):
+            b = tk.Label(box, text=glyph, bg=p.surface, fg=p.muted, font=("Segoe UI Emoji", 12), cursor="hand2")
+            b.pack(side="right", padx=(0, 2))
+            b.bind("<Button-1>", lambda _e, c=cmd: c())
+            b.bind("<Enter>", lambda _e, x=b: x.configure(fg=p.accent))
+            b.bind("<Leave>", lambda _e, x=b: x.configure(fg=p.muted))
         self.entry.pack(side="left", fill="both", expand=True)
         self.entry.bind("<Return>", self._enter)
         self.entry.bind("<Shift-Return>", lambda _e: None)
         self.entry.bind("<KeyRelease>", lambda _e: self._autosize())
         self.entry.bind("<Key>", self._key, add="+")
+        self.entry.bind("<Control-v>", self._paste)
+        self.entry.bind("<Control-V>", self._paste)
         self.entry.bind("<Escape>", lambda _e: app.minimize())
         self.entry.bind("<FocusIn>", lambda _e: self._placeholder(False))
         self.entry.bind("<FocusOut>", lambda _e: self._placeholder(True))
@@ -243,7 +277,7 @@ class Panel:
         f = tk.Frame(w, bg=p.bg)
         f.pack(fill="x", padx=14, pady=(0, 12))
         self.mode_chips = {}
-        for mode, label in (("act", "Act"), ("confirm", "Confirm"), ("point", "Point")):
+        for mode, label in (("chat", "Chat"), ("act", "Act"), ("confirm", "Confirm"), ("point", "Point")):
             chip = tk.Label(f, text=label, font=SMALL_FONT, padx=10, pady=2, cursor="hand2")
             chip.pack(side="left", padx=(0, 4))
             chip.bind("<Button-1>", lambda _e, m=mode: app.set_mode(m))
@@ -286,6 +320,8 @@ class Panel:
         self.corner.bind("<ButtonPress-1>", lambda e: self._resize_start(e, "se"))
         self.corner.bind("<B1-Motion>", self._resize_move)
         self.corner.bind("<ButtonRelease-1>", lambda _e: self._resize_end())
+
+        self._enable_drop(w, self.text, self.entry, box)
 
         self.hwnd = hwnd_of(w)
         ex_style(self.hwnd, add=WS_EX_TOOLWINDOW, remove=WS_EX_APPWINDOW)
@@ -363,7 +399,7 @@ class Panel:
 
     def _enter(self, _e):
         text = self.get_text()
-        if text:
+        if text or self.pending:
             self.app.submit(text, target=self.target)
         return "break"
 
@@ -376,6 +412,8 @@ class Panel:
     def _placeholder_text(self) -> str:
         if self.target is not None:
             return f"Steer task #{self.target}…   e.g. “use Chrome instead” or “skip that step”"
+        if self.app.settings.mode == "chat":
+            return "Message Jarvis…   (Shift+Enter for a new line, 📎 or Ctrl+V to attach)"
         return PLACEHOLDER
 
     def _refresh_placeholder(self):
@@ -386,6 +424,8 @@ class Panel:
     def render_steer(self, running: list[Task]):
         """The 'Send to' chips and the Stop button, shown only while something runs."""
         p, bar = self.p, self.steer_bar
+        running = [t for t in running if not t.chat]  # a chat answer can't be steered, only stopped
+        chatting = any(t.chat for t in self.app.tasks.running())
         ids = [t.id for t in running]
         before = self.target
         if self._target_auto or (self.target is not None and self.target not in ids):
@@ -395,11 +435,18 @@ class Panel:
             self._refresh_placeholder()  # keep the hint in the box in step with where text goes
         for child in bar.winfo_children():
             child.destroy()
-        if not running:
+        if not running and not chatting:
             bar.pack_forget()
             return
         if not bar.winfo_ismapped():
-            bar.pack(fill="x", padx=14, pady=(8, 0), before=self.input_box)
+            bar.pack(fill="x", padx=14, pady=(8, 0), before=self.attach_bar if self.pending else self.input_box)
+        if not running:  # only a chat answer is being written
+            tk.Label(bar, text="Writing an answer…", bg=p.bg, fg=p.muted, font=SMALL_FONT).pack(side="left")
+            stop = tk.Label(bar, text="■ Stop", font=SMALL_FONT, padx=10, pady=2, cursor="hand2", bg=p.danger,
+                            fg="#ffffff")
+            stop.pack(side="right")
+            stop.bind("<Button-1>", lambda _e: self.app.stop_all())
+            return
         tk.Label(bar, text="SEND TO", bg=p.bg, fg=p.muted, font=("Bahnschrift", 9)).pack(side="left", padx=(0, 6))
         options = [(t.id, f"✎ Steer #{t.id}" if len(running) > 1 else "✎ Steer this task") for t in running[:4]]
         options.append((None, "+ New task"))
@@ -533,25 +580,237 @@ class Panel:
         self.app.panel_moved = True
 
     # ------------------------------------------------------------------ content
-    def add(self, who: str, text: str, tag: str | None = None):
+    def add(self, who: str, text: str, tag: str | None = None, files: list[str] | None = None,
+            stream_id: int | None = None):
         t = self.text
         t.configure(state="normal")
+        at_end = t.yview()[1] >= 0.999
         if who == "you":
             t.insert("end", "\nYOU\n", "you_l")
-            t.insert("end", text + "\n", "you")
+            if files:
+                t.insert("end", "📎 " + ", ".join(files) + "\n", "files")
+            if text:
+                t.insert("end", text + "\n", "you")
         elif who == "jarvis":
-            t.insert("end", "\nJARVIS\n" if not tag else f"\nJARVIS · {tag}\n", "j_l")
-            t.insert("end", text + "\n", "j")
+            if stream_id is not None and f"st{stream_id}" in t.mark_names():
+                # replace the plain text that streamed in with the formatted reply, in the same place
+                t.delete(f"st{stream_id}", f"se{stream_id}")
+                t.mark_set(f"se{stream_id}", f"st{stream_id}")
+                self._insert_reply(f"se{stream_id}", text)
+                t.mark_unset(f"st{stream_id}", f"se{stream_id}")
+            else:
+                t.insert("end", "\nJARVIS\n" if not tag else f"\nJARVIS · {tag}\n", "j_l")
+                self._insert_reply("end", text)
         elif who == "error":
             t.insert("end", "\nJARVIS\n" if not tag else f"\nJARVIS · {tag}\n", "j_l")
             t.insert("end", text + "\n", "err")
         else:
             t.insert("end", text + "\n", "sys")
         # keep the transcript bounded
-        if int(t.index("end-1c").split(".")[0]) > 400:
-            t.delete("1.0", "100.0")
+        if int(t.index("end-1c").split(".")[0]) > 3000:
+            t.delete("1.0", "500.0")
+        if at_end or who == "you":
+            t.see("end")
+        t.configure(state="disabled")
+
+    def _insert_reply(self, where: str, text: str):
+        """A Jarvis reply with its formatting, then a small Copy link."""
+        from .richtext import segments
+
+        t = self.text
+        for piece, tags in segments(text):
+            t.insert(where, piece, tags)
+        self._copy_n += 1
+        ctag = f"copy{self._copy_n}"
+        t.insert(where, "\n⧉ Copy", ("copy", ctag))
+        t.insert(where, "\n", "j")
+        t.tag_bind(ctag, "<Button-1>", lambda _e, s=text, c=ctag: self._copy(s, c))
+        t.tag_bind(ctag, "<Enter>", lambda _e: t.configure(cursor="hand2"))
+        t.tag_bind(ctag, "<Leave>", lambda _e: t.configure(cursor="arrow"))
+
+    def _copy(self, text: str, ctag: str | None = None):
+        self.app.root.clipboard_clear()
+        self.app.root.clipboard_append(text)
+        if ctag:
+            t = self.text
+            r = t.tag_ranges(ctag)
+            if r:
+                t.configure(state="normal")
+                t.delete(r[0], r[1])
+                t.insert(r[0], "✓ Copied", ("copy", ctag))
+                t.configure(state="disabled")
+                self.app.root.after(1500, lambda: self._uncopy(ctag))
+
+    def _uncopy(self, ctag: str):
+        t = self.text
+        r = t.tag_ranges(ctag)
+        if r:
+            t.configure(state="normal")
+            t.delete(r[0], r[1])
+            t.insert(r[0], "⧉ Copy", ("copy", ctag))
+            t.configure(state="disabled")
+
+    def _copy_selection(self):
+        try:
+            self._copy(self.text.get("sel.first", "sel.last"))
+        except tk.TclError:
+            pass
+        return "break"
+
+    def _transcript_menu(self, e):
+        p = self.p
+        m = tk.Menu(self.win, tearoff=0, bg=p.surface, fg=p.fg, activebackground=p.accent,
+                    activeforeground=p.on_accent)
+        m.add_command(label="Copy", command=self._copy_selection)
+        m.add_command(label="Copy the whole chat", command=lambda: self._copy(self.text.get("1.0", "end").strip()))
+        m.add_separator()
+        m.add_command(label="New chat", command=self.app.new_conversation)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _open_link(self, e):
+        idx = self.text.index(f"@{e.x},{e.y}")
+        url = next((tg[4:] for tg in self.text.tag_names(idx) if tg.startswith("url:")), "")
+        if url.startswith(("http://", "https://")):
+            import webbrowser
+
+            webbrowser.open(url)
+
+    def clear_transcript(self):
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.configure(state="disabled")
+
+    # -- streaming replies (chat mode)
+    def stream_begin(self, sid: int, tag: str | None = None):
+        t = self.text
+        t.configure(state="normal")
+        t.insert("end", "\nJARVIS\n" if not tag else f"\nJARVIS · {tag}\n", "j_l")
+        t.mark_set(f"st{sid}", "end-1c")
+        t.mark_gravity(f"st{sid}", "left")
+        t.mark_set(f"se{sid}", "end-1c")
+        t.mark_gravity(f"se{sid}", "right")
+        t.insert(f"se{sid}", "\n", "j")
+        t.mark_set(f"se{sid}", f"se{sid} -1c")
         t.see("end")
         t.configure(state="disabled")
+
+    def stream_append(self, sid: int, delta: str):
+        t = self.text
+        if f"se{sid}" not in t.mark_names():
+            self.stream_begin(sid)
+        at_end = t.yview()[1] >= 0.999
+        t.configure(state="normal")
+        t.insert(f"se{sid}", delta, ("j", "stream"))
+        t.configure(state="disabled")
+        if at_end:
+            t.see("end")
+
+    # -- attachments
+    def attach(self, atts: list, errors: list[str] | None = None):
+        from .attachments import MAX_FILES
+
+        for a in atts:
+            if len(self.pending) >= MAX_FILES:
+                errors = (errors or []) + [f"Up to {MAX_FILES} attachments per message."]
+                break
+            self.pending.append(a)
+        self.render_attachments()
+        if errors:
+            self.app.notify(" ".join(dict.fromkeys(errors)), error=True)
+        self.entry.focus_set()
+        self._placeholder(False)
+
+    def attach_files(self):
+        from tkinter import filedialog
+
+        from .attachments import AttachmentError, load
+
+        paths = filedialog.askopenfilenames(
+            parent=self.win, title="Attach to your message",
+            filetypes=[("Pictures, PDFs, Office and text", "*.png *.jpg *.jpeg *.gif *.webp *.bmp *.pdf *.docx "
+                        "*.xlsx *.pptx *.txt *.md *.csv *.json *.log *.py *.html *.xml"), ("All files", "*.*")])
+        self.win.attributes("-topmost", True)
+        self.attach_paths(list(paths))
+
+    def attach_paths(self, paths: list[str]):
+        from .attachments import AttachmentError, load
+
+        atts, errors = [], []
+        for path in paths:
+            try:
+                atts.append(load(path))
+            except (AttachmentError, OSError) as e:
+                errors.append(str(e))
+        if atts or errors:
+            self.attach(atts, errors)
+
+    def attach_screen(self):
+        """A picture of the screen right now (Jarvis hides itself from it)."""
+        from .attachments import from_image
+
+        try:
+            img = self.app.screen.grab()
+        except Exception as e:
+            self.app.notify(f"Couldn't take a screenshot: {e}", error=True)
+            return
+        self.attach([from_image(img, time.strftime("screen %H.%M.%S.png"))])
+
+    def _paste(self, _e):
+        from .attachments import from_clipboard
+
+        got = from_clipboard()
+        if got is None:
+            return None  # ordinary text paste
+        atts, errors = got
+        self.attach(atts, errors)
+        return "break"
+
+    def take_attachments(self) -> list:
+        atts, self.pending = self.pending, []
+        self.render_attachments()
+        return atts
+
+    def render_attachments(self):
+        p = self.p
+        for child in self.attach_bar.winfo_children():
+            child.destroy()
+        if not self.pending:
+            self.attach_bar.pack_forget()
+            return
+        self.attach_bar.pack(fill="x", padx=14, pady=(8, 0), before=self.input_box)
+        for i, a in enumerate(self.pending):
+            chip = tk.Frame(self.attach_bar, bg=p.surface2)
+            chip.pack(side="left", padx=(0, 6), pady=2)
+            name = a.name if len(a.name) <= 26 else a.name[:24] + "…"
+            tk.Label(chip, text=a.label.replace(a.name, name), bg=p.surface2, fg=p.fg, font=SMALL_FONT,
+                     padx=6).pack(side="left")
+            x = tk.Label(chip, text="✕", bg=p.surface2, fg=p.muted, font=SMALL_FONT, cursor="hand2", padx=4)
+            x.pack(side="left")
+            x.bind("<Button-1>", lambda _e, k=i: self._unattach(k))
+
+    def _unattach(self, k: int):
+        if 0 <= k < len(self.pending):
+            self.pending.pop(k)
+        self.render_attachments()
+
+    def _enable_drop(self, *widgets):
+        """Drag files from File Explorer onto the panel (needs tkdnd; skipped quietly if it's missing)."""
+        try:
+            from tkinterdnd2 import DND_FILES, TkinterDnD
+
+            TkinterDnD._require(self.app.root)
+        except Exception:
+            return
+        for wdg in widgets:
+            try:
+                wdg.drop_target_register(DND_FILES)
+                wdg.dnd_bind("<<Drop>>", self._drop)
+            except Exception:
+                pass
+
+    def _drop(self, e):
+        self.attach_paths(list(self.app.root.tk.splitlist(e.data)))
+        return e.action
 
     def add_note(self, kind: str, text: str, prefix: str = ""):
         """One line of Jarvis's reasoning (think/say), an action (act) or a failed step (error)."""
@@ -571,6 +830,7 @@ class Panel:
         p = self.p
         for child in self.tasks_frame.winfo_children():
             child.destroy()
+        tasks = [t for t in tasks if not getattr(t, "chat", False)]  # chat messages live in the transcript
         shown = [t for t in tasks if t.status == "running"]
         if self.expanded:
             shown += [t for t in tasks if t.status != "running"][: max(0, 6 - len(shown))]
@@ -910,21 +1170,33 @@ class JarvisApp:
             self.say_in_bubble(text, ms=0, on_stop=self.stop_all)
 
     def _task_done(self, task: Task):
-        tag = f"#{task.id}" if len(self.tasks.tasks) > 1 else None
+        tag = f"#{task.id}" if len(self.tasks.tasks) > 1 and not task.chat else None
+        streamed = f"st{task.id}" in self.panel.text.mark_names()
         if task.status == "failed":
+            if streamed:
+                self.panel.text.mark_unset(f"st{task.id}", f"se{task.id}")
             self.panel.add("error", task.reply, tag)
             self.avatar.alert()
         else:
-            self.panel.add("jarvis", task.reply, tag)
+            self.panel.add("jarvis", task.reply, tag, stream_id=task.id if streamed else None)
         if task.status != "stopped":
-            text = f"{tag}  {task.reply}" if tag else task.reply
+            from .richtext import plain
+
+            short = plain(task.reply)
+            short = short if len(short) <= 320 else short[:300].rsplit(" ", 1)[0] + "… (more in the panel)"
+            text = f"{tag}  {short}" if tag else short
             ms = min(20000, 6000 + 60 * len(task.reply))
             self._last_progress = ""
             self._hold_bubble_until = time.monotonic() + ms / 1000
             self.say_in_bubble(text, error=task.status == "failed", ms=ms)
         if task.status != "stopped":
+            from .richtext import plain
+
             prefix = f"Task {task.id}. " if self.tasks.running_count() or len(self.tasks.running()) else ""
-            self.speaker.say(prefix + task.reply)
+            spoken = plain(task.reply)
+            if len(spoken) > 700:  # long chat answers: read the start, the rest is in the panel
+                spoken = spoken[:600].rsplit(" ", 1)[0] + "… The rest is in the panel."
+            self.speaker.say(prefix + spoken)
         self.refresh()
 
     def _speaking(self, on: bool):
@@ -964,11 +1236,15 @@ class JarvisApp:
         s, g = self.settings, self.screen.geometry
         pw = self.panel.win
         pw.update_idletasks()
-        w, h = pw.winfo_reqwidth(), pw.winfo_reqheight()
+        # A user-sized panel is bigger than it asks for, so place it by its real size, or it hangs off the screen.
+        w = max(pw.winfo_reqwidth(), pw.winfo_width())
+        h = max(pw.winfo_reqheight(), pw.winfo_height())
         ax, ay = self.avatar.win.winfo_x(), self.avatar.win.winfo_y()
         aw = self.avatar.w
         x = ax - w - 8 if ax - w - 8 > g.left else ax + aw + 8
         y = min(max(g.top + 10, ay + aw - h), g.top + g.height - h - self.px(56))
+        x = max(g.left, min(x, g.left + g.width - w))
+        y = max(g.top, y)
         if (pw.winfo_x(), pw.winfo_y()) != (x, y):
             pw.geometry(f"+{x}+{y}")
 
@@ -1121,6 +1397,9 @@ class JarvisApp:
     # ------------------------------------------------------------------ requests
     def submit(self, text: str, target: int | None = None):
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not lines and self.panel.pending:
+            lines = ["Have a look at what I attached."]
+            text = lines[0]
         if not lines:
             return
         self.stop_listening(keep=False)
@@ -1131,9 +1410,11 @@ class JarvisApp:
             self.stop_all()
             self.notify("Stopped.")
             return
-        if target is not None and self.tasks.steer(target, text.strip()):
+        if target is not None and self.tasks.running() and self.tasks.steer(target, text.strip(),
+                                                                             self.panel.pending or None):
+            files = [a.name for a in self.panel.take_attachments()]
             self.panel.clear_text()
-            self.panel.add("you", f"✎ #{target}  {text.strip()}")
+            self.panel.add("you", f"✎ #{target}  {text.strip()}", files=files)
             self.say_in_bubble(f"Got it, I'll use that at the next step:\n“{text.strip()}”", ms=5000)
             self.refresh()
             return
@@ -1146,6 +1427,20 @@ class JarvisApp:
             self.open_settings(tab="AI")
             return
         self.panel.clear_text()
+        atts = self.panel.take_attachments()
+        if self.settings.mode == "chat":
+            # Chat mode: the whole message is one chat turn, lines and all.
+            result = self.tasks.submit(text.strip(), attachments=atts)
+            if isinstance(result, str):
+                self.panel.pending = atts
+                self.panel.render_attachments()
+                self.panel.set_text(text.strip())
+                self.notify(result)
+                return
+            self.panel.add("you", text.strip(), files=[a.name for a in atts])
+            self.esc.active.set()
+            self.refresh()
+            return
         started = 0
         for i, line in enumerate(lines):
             if is_stop_command(line):
@@ -1164,12 +1459,14 @@ class JarvisApp:
                             "or press Esc twice to stop.")
                 started += 1
                 continue
-            result = self.tasks.submit(line, fresh=i > 0)
+            mine = atts if started == 0 else []  # attachments go with the first request
+            result = self.tasks.submit(line, fresh=i > 0, attachments=mine)
             if isinstance(result, str):
                 self.notify(result)
                 break
             started += 1
-            self.panel.add("you", line if len(lines) == 1 and len(self.tasks.tasks) <= 1 else f"#{result.id}  {line}")
+            self.panel.add("you", line if len(lines) == 1 and len(self.tasks.tasks) <= 1 else f"#{result.id}  {line}",
+                           files=[a.name for a in mine])
         if started:
             self.esc.active.set()
             # Give the keyboard back to the app the person was using.
@@ -1183,12 +1480,69 @@ class JarvisApp:
 
     def new_conversation(self):
         self.tasks.new_conversation()
-        self.panel.add("sys", "— new conversation —")
+        if self.settings.mode == "chat" and not self.tasks.chat.busy:
+            self.panel.clear_transcript()
+            self.panel.add("sys", "New chat. Ask me anything, or attach a file with 📎.")
+        else:
+            self.panel.add("sys", "— new conversation —")
+
+    def history_menu(self, widget):
+        from .chat_agent import chats_dir, recent_chats
+
+        p = self.p
+        m = tk.Menu(self.panel.win, tearoff=0, bg=p.surface, fg=p.fg, activebackground=p.accent,
+                    activeforeground=p.on_accent)
+        m.add_command(label="New chat", command=self.new_conversation)
+        chats = recent_chats(15)
+        if chats:
+            m.add_separator()
+            for cid, title in chats:
+                when = f"{cid[6:8]}/{cid[4:6]} {cid[9:11]}:{cid[11:13]}"
+                m.add_command(label=f"{when}   {title[:48]}", command=lambda c=cid: self.open_chat(c))
+        m.add_separator()
+        m.add_command(label="Open the chats folder", command=lambda: __import__("os").startfile(chats_dir()))
+        m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+
+    def open_chat(self, chat_id: str):
+        chat = self.tasks.chat
+        if chat.busy:
+            self.notify("Wait for the current answer to finish first.")
+            return
+        try:
+            data = chat.load(chat_id)
+        except (OSError, ValueError, KeyError) as e:
+            self.notify(f"Couldn't open that chat: {e}", error=True)
+            return
+        if self.settings.mode != "chat":
+            self.set_mode("chat")
+        self.panel.clear_transcript()
+        self.panel.add("sys", f"Reopened: {data.get('title', 'chat')}. Attachments aren't kept, only their names.")
+        for t in chat.turns:
+            if t.role == "user":
+                self.panel.add("you", t.text, files=t.files)
+            else:
+                self.panel.add("jarvis", t.text)
+        self.show_panel(listen=False)
+
+    def stream(self, task: Task, delta: str):
+        """A piece of a chat reply (worker thread)."""
+        self.post(self._stream, task.id, delta)
+
+    def _stream(self, task_id: int, delta: str):
+        if self.panel:
+            if f"se{task_id}" not in self.panel.text.mark_names():
+                self.panel.stream_begin(task_id)
+            self.panel.stream_append(task_id, delta)
 
     def set_mode(self, mode: str):
+        was = self.settings.mode
         self.settings.mode = mode
         self.settings.save()
         self.panel.refresh_footer()
+        self.panel._refresh_placeholder()
+        if mode == "chat" and was != "chat":
+            self.panel.add("sys", "Chat mode: we just talk, I won't touch your PC. Attach files with 📎, paste "
+                                  "a screenshot with Ctrl+V, or drop files here. Act mode does things on screen.")
 
     def refresh_local_models(self):
         """Fetch the local server's model list in the background, for the model menu."""

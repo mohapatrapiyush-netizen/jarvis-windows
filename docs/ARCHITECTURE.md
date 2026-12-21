@@ -137,6 +137,9 @@ sequenceDiagram
 | `jarvis/avatar.py` | The arc-reactor orb (idle, listening, working, speaking, alert states, task badge), the mic button beside it, and the speech bubble |
 | `jarvis/tasks.py` | `TaskManager`: up to 8 tasks at once, follow-ups, stop, error messages, and choosing Claude or the local model (with the out-of-credits fallback) |
 | `jarvis/repeat.py` | Repeating tasks: understands "every 10 minutes …", "repeat 5 times: …", "… over and over", and starts each run when it's due |
+| `jarvis/chat_agent.py` | Chat mode: a conversation with no PC actions. Streams from Claude (`beta.messages.stream`) or the local model, falls back to local like tasks do, and saves each chat to `%APPDATA%\Jarvis\chats` |
+| `jarvis/attachments.py` | Turns files, pasted pictures and screenshots into `Attachment`s: Claude image/document blocks, or text plus pictures for local models |
+| `jarvis/richtext.py` | A small Markdown reader for the panel (headings, lists, bold, italics, code, links) and plain text for speech |
 | `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
 | `jarvis/local_agent.py` | The same agent loop on a local vision model in LM Studio or Ollama |
 | `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen |
@@ -204,6 +207,27 @@ see the screen; `state` says if it's loaded), falling back to `/v1/models`, or O
 refresh, and the panel footer's model menu lists the ones that can see the screen. LM Studio loads a model the
 first time Jarvis asks for it.
 
+## Chat mode
+
+`TaskManager.submit` sends Chat-mode messages to one `ChatAgent` instead of starting a task. The whole message,
+with its attachments, is one turn; a second message while one is being answered is refused and put back in the
+box. `ChatAgent.run` streams: Claude's `text_delta` events (and summarized `thinking_delta` when reasoning is on)
+or the local server's SSE (LM Studio) or JSON lines (Ollama) go through `TaskUI.stream` to `JarvisApp.stream`,
+which posts them to the Tk thread. The panel appends deltas between two text marks, then replaces them with the
+formatted reply when the turn ends. Claude gets the full history; local models get the last 12 turns, with
+pictures only on the newest one to stay within their context. Chats are saved as JSON (text and file names, not
+file contents); 🕘 lists the last 15.
+
+## Attachments
+
+`attachments.load(path)` reads a file into an `Attachment` (`image`, `pdf` or `text`). Pictures are scaled to
+1568 px on the long edge (PNG when they have transparency, JPEG otherwise). PDFs go to Claude as base64 document
+blocks; for local models their text is pulled out with `pypdf`. Word, Excel and PowerPoint files are read with
+`zipfile` and ElementTree (Excel as CSV per sheet). Limits: 10 files, 25 MB each, 120k characters of text (6,000
+per file for local models). Files come from 📎 (file dialog), 📷 (a screenshot with Jarvis hidden), Ctrl+V
+(`PIL.ImageGrab.grabclipboard`) or drag and drop (`tkinterdnd2`). In Act mode the attachments go into the first
+message of the task, or with a steer note while a task runs.
+
 ## Repeating tasks
 
 - `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"
@@ -231,6 +255,7 @@ first time Jarvis asks for it.
 | Data | Where it goes |
 |---|---|
 | Screenshots of your primary monitor and your request text | Anthropic API, for each turn of a task. With the local model they stay on the PC |
+| Files you attach, and Chat messages | Anthropic API, or nowhere with the local model. Saved chats keep text and file names only, in `%APPDATA%\Jarvis\chats` |
 | Your voice | Nowhere. It is transcribed on the PC and the audio is discarded |
 | Jarvis's spoken replies | Microsoft's speech service when a natural voice is used. Nothing is sent with the Windows voice |
 | API key | Windows Credential Manager, service `Jarvis-Anthropic` |

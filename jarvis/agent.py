@@ -310,6 +310,7 @@ class Agent:
         self.last_activity = 0.0
         self.screenshots_in_context = 0
         self._steer: list[str] = []
+        self._steer_files: list = []
         self._steer_lock = threading.Lock()
 
     @property
@@ -334,9 +335,15 @@ class Agent:
         self._client = None
 
     # -- steering: messages from the user while the task runs, used at the next step
-    def steer(self, text: str) -> None:
+    def steer(self, text: str, attachments: list | None = None) -> None:
         with self._steer_lock:
             self._steer.append(text.strip())
+            self._steer_files += list(attachments or [])
+
+    def take_steer_files(self) -> list:
+        with self._steer_lock:
+            files, self._steer_files = self._steer_files, []
+        return files
 
     def take_steer(self) -> str:
         with self._steer_lock:
@@ -368,8 +375,9 @@ class Agent:
             kwargs["speed"] = "fast"
         return self.client.beta.messages.create(**kwargs)
 
-    def run(self, text: str) -> Result:
+    def run(self, text: str, attachments: list | None = None) -> Result:
         s = self.settings
+        atts = list(attachments or [])
         self.stop.clear()
         if not self.parallel():
             self.desktop.stop_all.clear()  # a fresh start after Esc-twice or a takeover
@@ -383,7 +391,13 @@ class Agent:
             self.seen_version = self.desktop.version
         self.screenshots_in_context += 1
         note = f"(Screenshot of my screen, {g.shot_width}x{g.shot_height} pixels.)"
-        content = [{"type": "text", "text": text}, *first, {"type": "text", "text": note}]
+        from .attachments import describe
+
+        files = [b for a in atts for b in a.claude_blocks()]
+        lead = describe(atts)
+        content = [*files, {"type": "text", "text": (lead + "\n\n" if lead else "") + text}, *first,
+                   {"type": "text", "text": note}]
+        self.screenshots_in_context += sum(1 for a in atts if a.kind == "image")
         if self.messages and self.messages[-1]["role"] == "user":
             # e.g. the answers to calls the user stopped; keep roles alternating
             self.messages[-1]["content"] = list(self.messages[-1]["content"]) + content
@@ -397,8 +411,11 @@ class Agent:
                     raise Stopped("Stopped.")
                 self.ui.status("Thinking…" if turn == 1 else f"Step {turn} · checking the screen…")
                 note = self.take_steer()
+                files = self.take_steer_files()
                 if note and self.messages and self.messages[-1]["role"] == "user":
-                    self.messages[-1]["content"] = [*self.messages[-1]["content"], {"type": "text", "text": note}]
+                    blocks = [b for a in files for b in a.claude_blocks()]
+                    self.messages[-1]["content"] = [*self.messages[-1]["content"], *blocks,
+                                                    {"type": "text", "text": note}]
                     self.ui.status(f"Step {turn} · taking your update into account…")
                 response = self.request()
                 self.last_activity = time.monotonic()

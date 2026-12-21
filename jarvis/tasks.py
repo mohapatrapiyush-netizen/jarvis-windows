@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from .agent import Agent
 from .config import Settings, get_api_key
 from .desktop import Desktop
+from .chat_agent import ChatAgent
 from .local_agent import LocalAgent, LocalUnavailable
 
 STOP_WORDS = {"stop", "stop it", "stop that", "stop now", "stop everything", "stop all", "stop all tasks",
@@ -29,6 +30,8 @@ class Task:
     started: float = field(default_factory=time.monotonic)
     ended: float = 0.0
     trace: list = field(default_factory=list)  # (seconds in, kind, text): what it thought and did, step by step
+    attachments: list = field(default_factory=list)  # files and pictures given with the request
+    chat: bool = False  # a Chat mode message (no clicking)
 
     @property
     def elapsed(self) -> int:
@@ -74,6 +77,13 @@ class TaskUI:
         if fn:
             fn(task, kind, text)
 
+    def stream(self, delta: str) -> None:
+        """A piece of a reply as it's being written (chat mode)."""
+        fn = getattr(self.m.app, "stream", None)
+        task = self.m.tasks.get(self.id)
+        if fn and task:
+            fn(task, delta)
+
     def point(self, x: int, y: int, label: str) -> None:
         self.m.app.point(x, y, f"#{self.id} {label}" if self.m.running_count() > 1 else label)
 
@@ -94,6 +104,16 @@ class TaskManager:
         self._last_agent = None
         self.claude_down_until = 0.0
         self.claude_down_reason = ""
+        self.chat = ChatAgent(settings, screen, self.desktop, pick_local=self.use_local,
+                              claude_failed=self._chat_claude_failed, client_factory=client_factory)
+
+    def _chat_claude_failed(self, e: Exception) -> str | None:
+        """Chat mode: Claude failed. A reason means "answer with the local model instead"."""
+        if not (self.settings.provider == "auto" and claude_unusable(e)):
+            return None
+        self.claude_down_until = time.monotonic() + CLAUDE_RETRY_AFTER
+        self.claude_down_reason = friendly_error(e)
+        return claude_why(e)
 
     # ------------------------------------------------------------------ queries
     def running(self) -> list[Task]:
@@ -128,10 +148,13 @@ class TaskManager:
         return Agent(self.settings, self.screen, client=client, **common)
 
     # ------------------------------------------------------------------ control
-    def submit(self, text: str, fresh: bool = False) -> Task | str:
+    def submit(self, text: str, fresh: bool = False, attachments: list | None = None) -> Task | str:
         text = text.strip()
-        if not text:
+        atts = list(attachments or [])
+        if not text and not atts:
             return "Nothing to do."
+        if self.settings.mode == "chat":
+            return self._submit_chat(text, atts)
         with self._lock:
             dup = next((t for t in self.running() if t.same_request(text)), None)
             if dup:
@@ -152,7 +175,7 @@ class TaskManager:
                 if not self.running():
                     self.desktop.stop_all.clear()
                 agent = self._new_agent(task_id, local)
-            task = Task(task_id, text, agent, local=local)
+            task = Task(task_id, text, agent, local=local, attachments=atts)
             self.tasks[task_id] = task
             # Keep the list short: forget finished tasks beyond the newest 20.
             for old in sorted(self.tasks)[:-20]:
@@ -162,10 +185,33 @@ class TaskManager:
         self.on_change()
         return task
 
+    def _submit_chat(self, text: str, atts: list) -> Task | str:
+        with self._lock:
+            if self.chat.busy or any(t.chat for t in self.running()):
+                return "I'm still answering your last message. Press ■ to stop it, or wait a moment."
+            task_id = next(self._ids)
+            self.chat.task_id = task_id
+            self.chat.ui = TaskUI(self, task_id)
+            task = Task(task_id, text, self.chat, local=self.use_local(), attachments=atts, chat=True)
+            self.tasks[task_id] = task
+            for old in sorted(self.tasks)[:-20]:
+                if self.tasks[old].status != "running":
+                    del self.tasks[old]
+        threading.Thread(target=self._run, args=(task,), daemon=True, name=f"jarvis-chat-{task_id}").start()
+        self.on_change()
+        return task
+
     def _run(self, task: Task) -> None:
         try:
+            if task.chat:
+                result = task.agent.run(task.text, attachments=task.attachments)
+                task.local = task.agent.last_local
+                task.reply = result.text
+                task.status = "stopped" if task.agent.stop.is_set() else ("done" if result.ok else "failed")
+                raise _ChatDone
             try:
-                result = task.agent.run(task.text)
+                result = (task.agent.run(task.text, attachments=task.attachments) if task.attachments
+                          else task.agent.run(task.text))
             except Exception as e:
                 if not (self.settings.provider == "auto" and not task.local and claude_unusable(e)):
                     raise
@@ -189,23 +235,29 @@ class TaskManager:
                 task.status = "stopped"
             else:
                 task.status = "done" if result.ok else "failed"
+        except _ChatDone:
+            pass
         except Exception as e:
             traceback.print_exc()
             task.reply = friendly_error(e)
             task.status = "failed"
         task.ended = time.monotonic()
         task.detail = ""
-        with self._lock:
-            self._last_agent = task.agent
+        if not task.chat:
+            with self._lock:
+                self._last_agent = task.agent
         self.app.task_done(task)
         self.on_change()
 
-    def steer(self, task_id: int, text: str) -> bool:
+    def steer(self, task_id: int, text: str, attachments: list | None = None) -> bool:
         """Give a running task new guidance; it uses it at its next step. False if it isn't running any more."""
         t = self.tasks.get(task_id)
-        if not t or t.status != "running":
+        if not t or t.status != "running" or t.chat:
             return False
-        t.agent.steer(text)
+        if attachments:
+            t.agent.steer(text, attachments)
+        else:
+            t.agent.steer(text)
         t.detail = "Got your update, using it at the next step…"
         self.on_change()
         return True
@@ -222,12 +274,19 @@ class TaskManager:
 
     def new_conversation(self) -> None:
         self._last_agent = None
+        if not self.chat.busy:
+            self.chat.clear()
 
     def reset_clients(self) -> None:
         self._last_agent = None
+        self.chat.reset_client()
         for t in self.tasks.values():
             if t.status != "running":
                 t.agent.reset_client()
+
+
+class _ChatDone(Exception):
+    """Internal: a chat message finished (it has its own fallback, so it skips the act-mode one)."""
 
 
 def claude_unusable(e: Exception) -> bool:

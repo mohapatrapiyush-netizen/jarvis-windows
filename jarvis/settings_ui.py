@@ -13,7 +13,7 @@ from .config import EFFORTS, LOCAL_BACKENDS, MODELS, MODES, PERSONALITIES, PROVI
 from .speech import NATURAL_VOICES, windows_voices
 from .theme import THEMES, Palette, palette
 
-MODE_LABELS = {"act": "Act: do it for me", "confirm": "Confirm: ask before each step", "point": "Point: only show me where"}
+MODE_LABELS = {"chat": "Chat: just talk, no clicking", "act": "Act: do it for me", "confirm": "Confirm: ask before each step", "point": "Point: only show me where"}
 PERSONALITY_LABELS = {"butler": "Butler: calm, British, a little dry", "friendly": "Friendly: warm and casual",
                       "concise": "Concise: as few words as possible"}
 

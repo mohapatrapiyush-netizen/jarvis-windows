@@ -800,3 +800,254 @@ def test_character_setting_is_validated():
     s = Settings(character="some franchise hero")
     s.validate()
     assert s.character == "orb"
+
+
+# ---------------------------------------------------------------------------------------------- attachments
+def _office(path, files: dict):
+    import zipfile
+
+    with zipfile.ZipFile(path, "w") as z:
+        for name, body in files.items():
+            z.writestr(name, body)
+    return path
+
+
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+
+
+def test_attachments_read_office_text_and_pictures(tmp_path):
+    from jarvis.attachments import AttachmentError, load
+
+    docx = _office(tmp_path / "Brief.docx", {"word/document.xml":
+        f'<w:document {W}><w:body><w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:tab/><w:t>world</w:t></w:r></w:p>'
+        f'<w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:body></w:document>'})
+    a = load(docx)
+    assert a.kind == "text" and a.text == "Hello\tworld\nSecond line"
+    assert a.claude_blocks()[0]["source"] == {"type": "text", "media_type": "text/plain", "data": a.text}
+
+    xlsx = _office(tmp_path / "Data.xlsx", {
+        "xl/sharedStrings.xml": f'<sst {S}><si><t>Name</t></si><si><t>Ann</t></si></sst>',
+        "xl/workbook.xml": f'<workbook {S} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                           '<sheets><sheet name="People" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                                      '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>'
+                                    '<c r="B1"><v>42</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c>'
+                                    '<c r="C2"><v>7</v></c></row></sheetData></worksheet>'})
+    assert load(xlsx).text == "--- sheet: People ---\nName,42\r\nAnn,,7"
+
+    pptx = _office(tmp_path / "Deck.pptx", {
+        "ppt/slides/slide2.xml": f'<p:sld xmlns:p="x" {A}><a:p><a:r><a:t>Two</a:t></a:r></a:p></p:sld>',
+        "ppt/slides/slide1.xml": f'<p:sld xmlns:p="x" {A}><a:p><a:r><a:t>One</a:t></a:r></a:p></p:sld>'})
+    assert load(pptx).text == "--- slide 1 ---\nOne\n\n--- slide 2 ---\nTwo"
+
+    Image.new("RGB", (4000, 1000), "red").save(tmp_path / "wide.jpg")
+    pic = load(tmp_path / "wide.jpg")
+    assert pic.kind == "image" and pic.extra["width"] == 1568 and pic.media_type == "image/jpeg"
+    assert pic.claude_blocks()[0]["type"] == "image"
+
+    (tmp_path / "notes.md").write_text("# hi", encoding="utf-8")
+    assert load(tmp_path / "notes.md").text == "# hi"
+    (tmp_path / "blob.bin").write_bytes(b"\x00\x01\x02")
+    with pytest.raises(AttachmentError):
+        load(tmp_path / "blob.bin")
+
+
+def test_attachments_pdf(tmp_path):
+    pypdf = pytest.importorskip("pypdf")
+    from jarvis.attachments import load
+
+    w = pypdf.PdfWriter()
+    w.add_blank_page(200, 200)
+    with open(tmp_path / "a.pdf", "wb") as f:
+        w.write(f)
+    a = load(tmp_path / "a.pdf")
+    assert a.kind == "pdf" and a.pages == 1
+    assert a.claude_blocks()[0]["source"]["media_type"] == "application/pdf"
+
+
+def _pic(name="p.png"):
+    from jarvis.attachments import from_image
+
+    return from_image(Image.new("RGBA", (10, 10)), name)
+
+
+def _doc(name="n.txt", text="the secret word is kiwi"):
+    from jarvis.attachments import Attachment
+
+    return Attachment(name, "text", text=text)
+
+
+def test_claude_act_agent_sends_attachments(no_real_input):
+    client = ScriptClient([SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "ok"}])])
+    a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    a.run("use these", attachments=[_pic(), _doc()])
+    content = client.requests[0]["messages"][0]["content"]
+    assert content[0]["type"] == "image" and content[1]["type"] == "document"
+    assert content[2]["text"].startswith("The user attached: p.png, n.txt.") and content[2]["text"].endswith("use these")
+
+
+def test_local_act_agent_keeps_attached_pictures(no_real_input):
+    from jarvis.local_agent import LocalAgent
+
+    http = FakeOllama([{"content": "", "tool_calls": [click_call(500, 500)]}, {"content": "Done."},
+                       {"content": "Done."}])
+    LocalAgent(Settings(), FakeScreen(), ui=RecUI(), http=http).run("use it", attachments=[_pic(), _doc()])
+    first, second = http.bodies[0], http.bodies[1]
+    m0 = first["messages"][1]
+    assert "kiwi" in m0["content"] and len(m0["images"]) == 2 and "attached_images" not in m0
+    # after a step the old screenshot is dropped but the attached picture stays
+    assert len(second["messages"][1]["images"]) == 1
+
+
+# ---------------------------------------------------------------------------------------------- chat mode
+class StreamClient:
+    """A fake Anthropic client whose beta.messages.stream yields events."""
+
+    def __init__(self, replies):
+        self.replies, self.requests = list(replies), []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(stream=self._stream))
+
+    def _stream(self, **kw):
+        self.requests.append(kw)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        client = self
+
+        class Ctx:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def __iter__(self):
+                yield SimpleNamespace(type="content_block_delta",
+                                      delta=SimpleNamespace(type="thinking_delta", thinking="Pondering."))
+                yield SimpleNamespace(type="content_block_stop")
+                for piece in reply:
+                    yield SimpleNamespace(type="content_block_delta",
+                                          delta=SimpleNamespace(type="text_delta", text=piece))
+
+            def get_final_message(self):
+                return SimpleNamespace(stop_reason="end_turn", content=[])
+
+        return Ctx()
+
+
+class StreamUI(RecUI):
+    def __init__(self):
+        super().__init__()
+        self.pieces, self.notes = [], []
+
+    def stream(self, d):
+        self.pieces.append(d)
+
+    def note(self, k, t):
+        self.notes.append((k, t))
+
+
+def _chat(monkeypatch, tmp_path, client=None, http=None, local=False, fallback=None):
+    from jarvis import chat_agent
+
+    monkeypatch.setattr(chat_agent, "chats_dir", lambda: tmp_path)
+    c = chat_agent.ChatAgent(Settings(mode="chat"), FakeScreen(), None, pick_local=lambda: local,
+                             claude_failed=lambda e: fallback, client_factory=(lambda: client) if client else None,
+                             http=http)
+    c.ui = StreamUI()
+    return c
+
+
+def test_chat_streams_and_remembers(monkeypatch, tmp_path):
+    from jarvis.chat_agent import recent_chats
+
+    client = StreamClient([["Hel", "lo **there**"], ["Kiwi."]])
+    c = _chat(monkeypatch, tmp_path, client=client)
+    r = c.run("hi", attachments=[_doc()])
+    assert r.text == "Hello **there**" and c.ui.pieces == ["Hel", "lo **there**"]
+    assert ("think", "Pondering.") in c.ui.notes
+    req = client.requests[0]
+    assert "tools" not in req and req["thinking"]["display"] == "summarized"
+    assert req["messages"][0]["content"][0]["type"] == "document"
+    c.run("what was the word?")
+    msgs = client.requests[1]["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user"]  # the whole chat goes each time
+    assert msgs[1]["content"][0]["text"] == "Hello **there**"
+    # saved, and can be reopened (names of attachments only)
+    (cid, title), = recent_chats()
+    assert title == "hi"
+    c2 = _chat(monkeypatch, tmp_path)
+    c2.load(cid)
+    assert [t.role for t in c2.turns] == ["user", "assistant", "user", "assistant"] and c2.turns[0].files == ["n.txt"]
+
+
+class FakeStreamHttp:
+    def __init__(self, lines):
+        self.lines, self.bodies = lines, []
+
+    def stream(self, method, url, body=None, timeout=0):
+        self.bodies.append((url, body))
+        yield from self.lines
+
+
+def test_chat_local_lmstudio_stream_and_fallback(monkeypatch, tmp_path):
+    lines = ['data: {"choices":[{"delta":{"content":"Hi "}}]}\n', "\n",
+             'data: {"choices":[{"delta":{"content":"there"}}]}\n', "data: [DONE]\n"]
+    http = FakeStreamHttp(lines)
+    client = StreamClient([RuntimeError("Your credit balance is too low")])
+    c = _chat(monkeypatch, tmp_path, client=client, http=http, fallback="out of API credits")
+    c.settings.local_backend = "lmstudio"
+    r = c.run("hello", attachments=[_pic()])
+    assert r.text.startswith("(Claude isn't available (out of API credits)") and r.text.endswith("Hi there")
+    url, body = http.bodies[0]
+    assert url.endswith("/v1/chat/completions") and body["stream"] is True and "tools" not in body
+    user = body["messages"][-1]
+    assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert c.turns[-1].text == "Hi there"
+
+
+def test_chat_error_keeps_history_valid(monkeypatch, tmp_path):
+    c = _chat(monkeypatch, tmp_path, client=StreamClient([RuntimeError("boom")]))
+    with pytest.raises(RuntimeError):
+        c.run("hi")
+    assert c.turns == []
+
+
+def test_task_manager_routes_chat_mode(monkeypatch, tmp_path):
+    from jarvis import chat_agent
+    from jarvis.tasks import TaskManager
+
+    monkeypatch.setattr(chat_agent, "chats_dir", lambda: tmp_path)
+    done = []
+    app = SimpleNamespace(point=lambda *a: None, confirm=lambda *a: True, changed=lambda: None,
+                          task_done=lambda t: done.append(t), stream=lambda t, d: None)
+    client = StreamClient([["One"], ["Two"]])
+    tm = TaskManager(Settings(mode="chat", provider="claude"), FakeScreen(), app, client_factory=lambda: client)
+    monkeypatch.setattr("jarvis.tasks.get_api_key", lambda: "sk-ant-api-test")
+    t = tm.submit("first", attachments=[_doc()])
+    for _ in range(100):
+        if done:
+            break
+        threading.Event().wait(0.02)
+    assert t.chat and done[0].reply == "One" and done[0].status == "done"
+    assert not tm.steer(t.id, "x")
+    tm.submit("second")
+    for _ in range(100):
+        if len(done) > 1:
+            break
+        threading.Event().wait(0.02)
+    assert done[1].reply == "Two" and len(tm.chat.turns) == 4
+    tm.new_conversation()
+    assert tm.chat.turns == []
+
+
+def test_richtext_segments_and_plain():
+    from jarvis.richtext import plain, segments
+
+    segs = segments("## Plan\n- **Bold** item\n```\ncode\n```\nUse `x`.")
+    assert ("Plan", ("j", "h")) in segs and ("Bold", ("j", "bullet0", "b")) in segs
+    assert ("code\n", ("j", "codeblock")) in segs and ("x", ("j", "code")) in segs
+    assert plain("**Hi** there\n- one") == "Hi there\none"

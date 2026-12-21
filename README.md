@@ -18,12 +18,21 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
   tasks. Click it to open the panel, drag it anywhere, double-click to talk, right-click for a menu.
   The small mic beside the orb lets you talk without opening the panel: click it, speak, click again
   (or just stop talking). What Jarvis heard and its answer appear in a bubble above the orb.
-- **Panel.** A HUD-style chat panel with a transcript, a live task list, mode chips (Act, Confirm, Point) and a
+- **Panel.** A HUD-style chat panel with a transcript, a live task list, mode chips (Chat, Act, Confirm, Point) and a
   model picker. Drag it by the header; minimize it back to the avatar, or expand it for a bigger view.
 - **Hotkey.** Ctrl+Space (changeable) opens the panel and starts listening. Speak, or just type.
 - **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
   running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
   based on a screenshot that another task has since changed.
+- **Chat mode.** Pick **Chat** in the panel to just talk, like a normal chat app: Jarvis answers in the panel
+  and never touches your PC. Replies stream in as they are written, with headings, lists, bold, code and links.
+  Each reply has a ⧉ Copy link, Ctrl+C copies a selection, and right-click copies the whole chat. **New chat**
+  starts over; 🕘 in the header reopens one of your last 15 chats (saved in `%APPDATA%\Jarvis\chats`).
+- **Attachments.** Give Jarvis pictures, screenshots and documents: 📎 to pick files, 📷 for a screenshot of your
+  screen, Ctrl+V to paste a copied picture or files, or drag files onto the panel. Pictures (PNG, JPG, GIF, WebP,
+  BMP), PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and text or code files work; up to 10 files of 25 MB
+  each. In Chat they are what you talk about; in Act mode they go with the task (for example "fill this form using
+  the attached PDF"), and you can also attach files while steering a running task.
 - **Pick a character** for the floating avatar: Arc orb, Snowy owl, Little robot, Pup, Moon cat, Fox, Little ghost or Rune ring (Settings > Appearance). Each blinks, looks around while working and talks when it speaks.
 - **Pick your local model from a list** of what LM Studio or Ollama has downloaded (Settings > AI, or the model menu in the panel footer).
 - **See what it is thinking.** Each step shows in the panel as it happens: 💭 its reasoning, → each action, ⚠ anything that failed. Turn it off with "💭 Thinking" in the footer.
@@ -124,8 +133,9 @@ From a terminal: `python -m jarvis --local --mode point --text "where is the Sta
 
 ## What leaves your PC
 
-Only while a request runs: your request text and screenshots of your main screen go to Anthropic's API (or stay
-on your PC when the local model runs the task). Nothing is
+Only while a request runs: your request text, any files you attach, and (in Act, Confirm and Point modes)
+screenshots of your main screen go to Anthropic's API (or stay on your PC when the local model runs the task).
+Chat mode sends no screenshots. Nothing is
 sent when you're not using it. Your voice stays local. With the natural voice on, the reply text (never your voice
 or screen) goes to Microsoft's speech service to be read aloud.
 
@@ -152,6 +162,9 @@ jarvis/screen.py   DPI awareness, capture with mss, screenshot <-> screen coordi
 jarvis/voice.py    microphone + end-of-speech detection + faster-whisper
 jarvis/ui.py       app wiring: panel, pointer overlay, tray, hotkey, voice
 jarvis/avatar.py   the animated arc-reactor avatar
+jarvis/chat_agent.py  Chat mode: streaming answers, history, local fallback
+jarvis/attachments.py reads pictures, PDFs, Office and text files
+jarvis/richtext.py Markdown in the panel
 jarvis/settings_ui.py  tabbed settings window
 jarvis/theme.py    colour themes, dark and light
 jarvis/tasks.py    up to 8 tasks in parallel

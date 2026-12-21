@@ -7,3 +7,5 @@ sounddevice>=0.4.6
 numpy>=1.26
 faster-whisper>=1.0
 edge-tts>=7.0
+pypdf>=4.0
+tkinterdnd2>=0.4
