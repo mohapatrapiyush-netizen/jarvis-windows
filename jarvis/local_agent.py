@@ -109,6 +109,27 @@ class LocalUnavailable(RuntimeError):
     pass
 
 
+SAME_ACTION_WARN = 3  # the third identical step in a row gets a "do something different" note
+SAME_ACTION_STOP = 6  # the sixth stops the task
+
+
+def call_signature(calls: list) -> str:
+    """What a step did, ignoring its reason: two steps with the same signature did the same thing."""
+    out = []
+    for c in calls:
+        fn = c.get("function", {}) if isinstance(c, dict) else {}
+        args = fn.get("arguments", {})
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
+        out.append(" ".join(f"{k}={args[k]}" for k in sorted(args) if k != "reason"))
+    return "; ".join(out)
+
+
 class LocalStuck(RuntimeError):
     """The server answered (or is still working) but the model gave no usable step: too slow, or looping."""
 
@@ -433,7 +454,7 @@ class LocalAgent:
         system = SYSTEM + ("\n\n" + POINT_NOTE if s.mode == "point" else "")
         if s.user_name.strip():
             system += f"\n\nThe user's name is {s.user_name.strip()[:40]}."
-        mem = memory_block(s)
+        mem = memory_block(s, learn=False)
         if mem:
             system += "\n\n" + mem
         backend, url, model = s.local_target()
@@ -572,6 +593,7 @@ class LocalAgent:
         last_text = ""
         nudges = 0
         verified = False
+        last_sig, same = None, 0  # the same action again and again: the model is stuck
         try:
             for turn in range(1, s.max_turns + 1):
                 if self.executor.stopped():
@@ -626,6 +648,15 @@ class LocalAgent:
                 if content:
                     self.ui.status(content[:80])
                     emit(self.ui, "say", content)
+                sig = call_signature(calls)
+                same = same + 1 if sig == last_sig else 0
+                last_sig = sig
+                if same >= SAME_ACTION_STOP - 1:
+                    return Result(f"I stopped because I kept doing the same thing ({sig[:80]}) "
+                                  f"{SAME_ACTION_STOP} times and it wasn't working. Tell me what to do next, or try "
+                                  "again with more detail (for example which button to press after choosing).",
+                                  ok=False, turns=turn, actions=actions)
+                before = img
                 results, done = self.run_calls(calls, shot_w, shot_h)
                 actions += done
                 for c, r in zip(calls, results):
@@ -635,7 +666,15 @@ class LocalAgent:
                 with self.desktop.lock:
                     img, shot_w, shot_h = self._shot()
                 self._forget_old_screens()
-                self.messages.append({"role": "user", "content": "Here is the screen now.", "images": [img]})
+                after = "Here is the screen now."
+                if same >= SAME_ACTION_WARN - 1:
+                    unchanged = " and the screen didn't change" if img == before else ""
+                    after = (f"You have now done exactly the same thing ({sig[:80]}) {same + 1} times in a "
+                             f"row{unchanged}. Repeating it won't help. Do something DIFFERENT: if you already "
+                             "chose an answer, find and click Submit, Next, Continue or Check; or scroll down to "
+                             "find that button; or press Enter. " + after)
+                    emit(self.ui, "error", f"I've done the same thing {same + 1} times, so I'll try something else.")
+                self.messages.append({"role": "user", "content": after, "images": [img]})
             return Result(last_text or f"I stopped after {s.max_turns} steps without finishing.", ok=False,
                           turns=s.max_turns, actions=actions)
         except Stopped as e:

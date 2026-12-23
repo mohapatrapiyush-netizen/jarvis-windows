@@ -1348,3 +1348,37 @@ def test_stuck_local_model_is_retried_then_reported_honestly(no_real_input):
     with pytest.raises(LocalUnavailable) as e:
         a.chat()
     assert "Couldn't reach LM Studio" in str(e.value) and len(a._http.bodies) == 1
+
+
+def test_local_model_clicking_the_same_spot_is_told_then_stopped(no_real_input):
+    import copy
+
+    from jarvis.local_agent import SAME_ACTION_STOP, LocalAgent
+
+    call = {"type": "function", "function": {"name": "computer_use", "arguments":
+            '{"reason": "pick the answer", "action": "left_click", "coordinate": [437, 392]}'}}
+
+    class SameClick:
+        def __init__(self):
+            self.bodies = []
+
+        def post(self, url, json=None, timeout=None):
+            self.bodies.append(copy.deepcopy(json))
+            return SimpleNamespace(status_code=200, text="", json=lambda: {
+                "choices": [{"message": {"content": "", "tool_calls": [dict(call)]}, "finish_reason": "tool_calls"}]})
+
+    http = SameClick()
+    a = LocalAgent(Settings(local_backend="lmstudio"), FakeScreen(), ui=RecUI(), http=http)
+    r = a.run("do the quiz")
+    assert not r.ok and "same thing" in r.text and len(http.bodies) == SAME_ACTION_STOP
+    texts = [m["content"] if isinstance(m["content"], str) else m["content"][0]["text"]
+             for m in http.bodies[-1]["messages"] if m["role"] == "user"]
+    assert any("Do something DIFFERENT" in t and "Submit" in t for t in texts)
+
+
+def test_local_act_tasks_do_not_learn_screen_state():
+    from jarvis.agent import memory_block
+    from jarvis.memory import REMEMBER_RULE
+
+    s = Settings(memory_on=True, learn_automatically=True)
+    assert REMEMBER_RULE in memory_block(s) and REMEMBER_RULE not in memory_block(s, learn=False)

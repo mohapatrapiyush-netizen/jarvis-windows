@@ -92,6 +92,11 @@ sequenceDiagram
 
 ### Local model details (`local_agent.py`)
 
+- Stuck in a loop: `call_signature` compares each step's actions (ignoring the reason). The third identical step
+  in a row adds "do something different" (Submit/Next/scroll/Enter) to the next screen message, and the sixth ends
+  the task with a message. Local Act tasks get no `[remember: …]` rule and learn nothing: a 4B model saved screen
+  state ("The quiz has been completed successfully") as memory, which then misled every step.
+
 - Each step sends a token cap (`STEP_MAX_TOKENS` 1500: `max_tokens` on LM Studio, `num_predict` on Ollama) and
   waits at most `STEP_TIMEOUT` 180 s. A timeout, or a reply cut off at the cap with no tool call, is `LocalStuck`:
   the step is retried once with a higher temperature and a repetition penalty, and a second failure says the

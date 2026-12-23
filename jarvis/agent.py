@@ -55,15 +55,18 @@ another task used the screen, take a fresh screenshot and carry on."""
 COMPACT_BETA = "compact-2026-01-12"
 
 
-def memory_block(s: Settings) -> str:
-    """What Jarvis remembers and which skills it has, for any system prompt (empty when memory is off)."""
+def memory_block(s: Settings, learn: bool = True) -> str:
+    """What Jarvis remembers and which skills it has, for any system prompt (empty when memory is off).
+
+    learn=False leaves out the "[remember: ...]" rule: small local models in Act mode used it to save the state
+    of the screen ("The quiz has been completed successfully"), which then misled every later step."""
     if not getattr(s, "memory_on", False):
         return ""
     from .memory import REMEMBER_RULE, MemoryStore
     from .skills import SkillStore
 
     parts = [MemoryStore().prompt(), SkillStore().prompt()]
-    if getattr(s, "learn_automatically", True):
+    if learn and getattr(s, "learn_automatically", True):
         parts.append(REMEMBER_RULE)
     return "\n\n".join(p for p in parts if p)
 

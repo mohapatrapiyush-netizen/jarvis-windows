@@ -275,6 +275,8 @@ class TaskManager:
         s = self.settings
         if not notes or not (s.memory_on and s.learn_automatically):
             return
+        if task.local and not task.chat:
+            return  # a small model's notes in Act mode describe the screen, not lasting facts
         for n in notes:
             m = self.memory.add(n, "learned")
             if m:
