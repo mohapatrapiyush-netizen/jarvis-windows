@@ -142,7 +142,7 @@ sequenceDiagram
 | `jarvis/richtext.py` | A small Markdown reader for the panel (headings, lists, bold, italics, code, links) and plain text for speech |
 | `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
 | `jarvis/local_agent.py` | The same agent loop on a local vision model in LM Studio or Ollama |
-| `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen |
+| `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen. `window_at` and `bring_to_front` for sharing the keyboard |
 | `jarvis/inputs.py` | Win32 `SendInput`: pointer glide, clicks, drags, scroll, key combos, Unicode typing |
 | `jarvis/screen.py` | DPI awareness, `mss` screenshots, scaling geometry, and hiding windows from capture (`SetWindowDisplayAffinity`) |
 | `jarvis/voice.py` | Microphone recording with end-of-speech detection, and faster-whisper transcription |
@@ -227,6 +227,44 @@ blocks; for local models their text is pulled out with `pypdf`. Word, Excel and 
 per file for local models). Files come from 📎 (file dialog), 📷 (a screenshot with Jarvis hidden), Ctrl+V
 (`PIL.ImageGrab.grabclipboard`) or drag and drop (`tkinterdnd2`). In Act mode the attachments go into the first
 message of the task, or with a steer note while a task runs.
+
+## Sharing the mouse and keyboard
+
+With `share_mouse` on (the default), `Executor.mouse_at` doesn't glide the pointer. It shows Jarvis's own pointer
+(the overlay) at the target, then `inputs.borrow` waits until no mouse button is held, remembers where your
+pointer is, jumps to the target, pins it there with `ClipCursor` for the click, and puts it back: about 50 ms.
+The idea comes from opensky's `pointer.js`. Moving the mouse no longer pauses a task. `Executor.target_window` is
+the top-level window under the last click (`WindowFromPoint` + `GetAncestor`). If you were using another window
+in the last 3 s, `give_back` returns the foreground to it. `Executor.keyboard` brings the target window forward
+only after 0.8 s without input from you (at most 8 s), types, and hands the keyboard back. `bring_to_front` joins
+the foreground thread's input queue (`AttachThreadInput`) instead of tapping Alt, so no key lands in your app.
+`mouse_move` (hover) and drags still move the real pointer. With `share_mouse` off, the old behaviour applies:
+glide, and pause while you move the mouse.
+
+## Flicker
+
+The task list used to be destroyed and rebuilt four times a second while a task ran, and the panel was re-sized
+on every refresh. Now `TaskCard` and `RepeatRow` widgets are kept and only their text changes; `apply_size` and
+the steer bar only touch the window when something changed. `ex_style` no longer rewrites unchanged styles, and
+when it makes a window layered it gives it an opacity (the bubble used to vanish for a moment on each turn).
+With "Show Jarvis in screen shares" on, Jarvis's windows leave captures once per task instead of around every
+screenshot. The bubble only re-positions when its size changes, and the idle character draws at 15 fps.
+
+## Steps with each task
+
+`TaskUI.note` adds (time, kind, text) to `Task.trace` and counts `trace_total`. Each `TaskCard` appends only the
+new lines to its own small Text widget: numbered reasoning ("think"/"say"), → actions and ⚠ errors, so a task's
+reasoning sits with its actions. Running cards show the newest lines (3 compact, 6 expanded); finished cards
+fold, and clicking the title shows up to 18 lines. `callout()` in `tasks.py` builds the bubble text by the
+character: the current step's reasoning, the last action and the status. Chat answers keep their reasoning in
+the transcript.
+
+## Local model speed
+
+Screenshots for local models are JPEG at `local_screenshot` px on the long edge (768 by default; 1024 before).
+On the PC, a 768 px screenshot was 1,163 prompt tokens against 1,443 at 1024. The prompt lets the model make up
+to 5 calls per reply when they don't depend on seeing the screen, and keeps `reason` under 15 words. At the start
+of a task Jarvis asks LM Studio which models are loaded and warns once if others share the graphics memory.
 
 ## Repeating tasks
 

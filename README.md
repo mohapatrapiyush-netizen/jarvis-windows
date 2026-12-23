@@ -35,7 +35,16 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
   the attached PDF"), and you can also attach files while steering a running task.
 - **Pick a character** for the floating avatar: Arc orb, Snowy owl, Little robot, Pup, Moon cat, Fox, Little ghost or Rune ring (Settings > Appearance). Each blinks, looks around while working and talks when it speaks.
 - **Pick your local model from a list** of what LM Studio or Ollama has downloaded (Settings > AI, or the model menu in the panel footer).
-- **See what it is thinking.** Each step shows in the panel as it happens: 💭 its reasoning, → each action, ⚠ anything that failed. Turn it off with "💭 Thinking" in the footer.
+- **See what it is thinking, step by step.** Each task's card in the panel lists its steps as they happen: the
+  numbered reasoning for the step, then → each action under it, and ⚠ anything that failed. Finished tasks fold
+  their steps away; click the task to open them. With the panel closed, the bubble by the character shows the
+  current step's reasoning and action. Turn it off with "💭 Thinking" in the footer.
+- **Keep using your PC while Jarvis works.** Jarvis shows its own pointer and only borrows yours for about
+  50 ms per click or scroll, then puts it back. Moving your mouse doesn't pause it. If you're working in another
+  window, Jarvis gives that window the keyboard back after each click, and waits for a pause in your typing
+  before it types into its own window. It never clicks while you hold a mouse button. Hovering and dragging still
+  move your real pointer. Turn this off in Settings > General ("Let me keep using the mouse while Jarvis works").
+  Tip: with two screens, keep working on the second one; Jarvis works on the main screen.
 - **Resize the expanded panel** by dragging any edge or corner. It remembers the size.
 - **Steer or stop a running task.** While a task runs, what you type or say goes to it ("use Chrome instead",
   "skip that step") and it uses that at its next step. Pick **+ New task** above the box to start something else
@@ -131,6 +140,14 @@ In **Settings > AI > Use**, pick one of:
 
 From a terminal: `python -m jarvis --local --mode point --text "where is the Start button?"`
 
+
+**Making the local model faster.** Most of each step is the model reading the screenshot, so:
+- Keep only one model loaded in LM Studio. Two loaded models share your graphics memory and every step slows
+  down (Jarvis warns you when it sees extra ones).
+- Use a small vision model. A large one such as a 35B model is many times slower per step on integrated
+  graphics. Qwen3-VL 4B is the default; Qwen3-VL 2B was about twice as fast in opensky's tests and still pointed accurately.
+- Settings > AI > Local screenshot size: Small (640) is fastest, Medium (768) is the default.
+- Jarvis now sends JPEG screenshots and lets the model do several actions per step (click, type, Enter).
 ## What leaves your PC
 
 Only while a request runs: your request text, any files you attach, and (in Act, Confirm and Point modes)

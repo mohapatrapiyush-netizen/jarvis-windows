@@ -16,7 +16,7 @@ from .hotkeys import EscWatcher, HotkeyThread
 from .screen import Screen, exclude_from_capture
 from .settings_ui import SettingsWindow, set_start_with_windows
 from .speech import Speaker
-from .tasks import STOP_WORDS, Task, TaskManager
+from .tasks import STOP_WORDS, Task, TaskManager, callout, last_step
 from .theme import BODY_FONT, HUD_FONT, SMALL_FONT, Palette, blend, palette
 from .voice import Voice, VoiceUnavailable
 
@@ -60,7 +60,15 @@ def ex_style(hwnd: int, add: int = 0, remove: int = 0) -> None:
     u = ctypes.windll.user32
     get = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
     put = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
-    put(hwnd, GWL_EXSTYLE, (get(hwnd, GWL_EXSTYLE) | add) & ~remove)
+    old = get(hwnd, GWL_EXSTYLE)
+    new = (old | add) & ~remove
+    if new == old:
+        return  # rewriting an unchanged style still makes Windows repaint the window
+    put(hwnd, GWL_EXSTYLE, new)
+    if new & WS_EX_LAYERED and not old & WS_EX_LAYERED:
+        # A window that just became layered stays invisible until it's given an opacity. Without this the
+        # bubble blinked out each time Jarvis took a turn with the mouse.
+        u.SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)  # LWA_ALPHA, fully opaque
 
 
 def window_rect(hwnd: int):
@@ -136,6 +144,166 @@ class Overlay:
     def clear(self):
         self.canvas.delete("all")
         self.win.withdraw()
+
+
+
+class RepeatRow:
+    """One repeating task in the task list."""
+
+    def __init__(self, panel: "Panel", r):
+        p = panel.p
+        self.panel = panel
+        self.frame = tk.Frame(panel.tasks_frame, bg=p.surface)
+        self.frame.pack(fill="x", pady=2)
+        tk.Label(self.frame, text="↻", bg=p.surface, fg=p.accent2, font=("Segoe UI Symbol", 11), width=2).pack(
+            side="left", padx=(6, 0))
+        info = tk.Frame(self.frame, bg=p.surface)
+        info.pack(side="left", fill="x", expand=True, pady=3)
+        title = r.text if len(r.text) <= 48 else r.text[:47] + "…"
+        tk.Label(info, text=title, bg=p.surface, fg=p.fg, font=("Segoe UI", 10), anchor="w").pack(fill="x")
+        self.sub = tk.Label(info, text="", bg=p.surface, fg=p.muted, font=SMALL_FONT, anchor="w")
+        self.sub.pack(fill="x")
+        x = tk.Label(self.frame, text="■", bg=p.surface, fg=p.muted, font=("Segoe UI Symbol", 10), cursor="hand2",
+                     padx=8)
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda _e, i=r.id: (panel.app.repeater.stop(i), panel.app.refresh()))
+
+    def update(self, r):
+        text = r.status(self.panel.app.repeater.running(r))[:90]
+        if self.sub.cget("text") != text:
+            self.sub.configure(text=text)
+
+
+class TaskCard:
+    """One task: its title, what it's doing now, and its steps (what it thought, then what it did), together."""
+
+    def __init__(self, panel: "Panel", task: Task):
+        p = self.p = panel.p
+        self.panel = panel
+        self.full = False
+        self.seen = 0  # how many trace lines are already shown
+        f = self.frame = tk.Frame(panel.tasks_frame, bg=p.surface)
+        top = tk.Frame(f, bg=p.surface)
+        top.pack(fill="x")
+        self.icon = tk.Label(top, text="", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 11), width=2)
+        self.icon.pack(side="left", padx=(6, 0))
+        info = tk.Frame(top, bg=p.surface)
+        info.pack(side="left", fill="x", expand=True, pady=3)
+        self.title = tk.Label(info, text=f"#{task.id}  {task.title}", bg=p.surface, fg=p.fg, font=("Segoe UI", 10),
+                              anchor="w", cursor="hand2")
+        self.title.pack(fill="x")
+        self.sub = tk.Label(info, text="", bg=p.surface, fg=p.muted, font=SMALL_FONT, anchor="w")
+        self.sub.pack(fill="x")
+        self.stop = tk.Label(top, text="■", bg=p.surface, fg=p.danger, font=("Segoe UI Symbol", 10), cursor="hand2",
+                             padx=8)
+        self.stop.bind("<Button-1>", lambda _e, i=task.id: panel.app.tasks.stop(i))
+        self.steer = tk.Label(top, text="✎", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 10),
+                              cursor="hand2", padx=4)
+        self.steer.bind("<Button-1>", lambda _e, i=task.id: (panel.set_target(i), panel.entry.focus_set()))
+        self.buttons = False
+        self.steps = tk.Text(f, bg=p.surface, fg=p.muted, relief="flat", wrap="word", font=SMALL_FONT, height=3,
+                             width=1, padx=4, pady=0, cursor="arrow", highlightthickness=0, borderwidth=0)
+        self.steps.tag_configure("think", foreground=p.fg, font=("Segoe UI", 9, "italic"), lmargin1=26,
+                                 lmargin2=44, spacing1=3)
+        self.steps.tag_configure("act", foreground=p.accent2, lmargin1=44, lmargin2=56)
+        self.steps.tag_configure("error", foreground=p.danger, lmargin1=44, lmargin2=56)
+        self.steps.configure(state="disabled")
+        self.more = tk.Label(f, text="", bg=p.surface, fg=p.accent, font=SMALL_FONT, cursor="hand2", anchor="w")
+        self.more.bind("<Button-1>", lambda _e: self.toggle())
+        self.title.bind("<Button-1>", lambda _e: self.toggle())
+        self.step_no = 0
+        self.lines = 0
+        self._shape = None
+
+    def toggle(self):
+        self.full = not self.full
+        self._shape = None
+        self.panel.app.refresh()
+
+    def _add(self, kind: str, text: str):
+        t = self.steps
+        t.configure(state="normal")
+        nl = "\n" if self.lines else ""  # no blank line left at the bottom
+        if kind in ("think", "say"):
+            self.step_no += 1
+            t.insert("end", f"{nl}{self.step_no}. {text}", "think")
+        elif kind == "error":
+            t.insert("end", f"{nl}⚠ {text}", "error")
+        else:
+            t.insert("end", f"{nl}→ {text}", "act")
+        self.lines += 1
+        t.configure(state="disabled")
+
+    def _fit(self, cap: int):
+        """Make the steps box as tall as its wrapped lines, up to cap, showing the newest."""
+        t = self.steps
+        t.update_idletasks()
+        try:
+            shown = int((t.count("1.0", "end-1c", "displaylines") or (0,))[0]) + 1
+        except (tk.TclError, TypeError, ValueError):
+            shown = self.lines
+        height = max(1, min(shown, cap))
+        if int(t.cget("height")) != height:
+            t.configure(height=height)
+        t.see("end")
+        return shown > cap
+
+    def update(self, task: Task, spin: str, show_steps: bool, expanded: bool):
+        p = self.p
+        icon, col = {"running": (spin, p.accent), "done": ("✓", p.ok), "failed": ("!", p.danger),
+                     "stopped": ("■", p.muted)}[task.status]
+        if self.icon.cget("text") != icon:
+            self.icon.configure(text=icon, fg=col)
+        running = task.status == "running"
+        sub = task.progress if running else (task.reply.replace("\n", " ")[:80] if task.reply else task.status)
+        sub = sub[:90]
+        if self.sub.cget("text") != sub:
+            self.sub.configure(text=sub)
+        if running != self.buttons:
+            self.buttons = running
+            if running:
+                self.stop.pack(side="right")
+                self.steer.pack(side="right")
+            else:
+                self.stop.pack_forget()
+                self.steer.pack_forget()
+        total = getattr(task, "trace_total", len(task.trace))
+        new = total - self.seen
+        if new > 0:
+            for _at, kind, text in task.trace[-min(new, len(task.trace)):]:
+                self._add(kind, text)
+            self.seen = total
+        # Running tasks show their latest steps; finished ones fold them away until you click.
+        visible = show_steps and self.lines > 0 and (running or self.full)
+        cap = 18 if self.full else (6 if expanded else 3)
+        shape = (visible, cap, self.full, running)
+        changed = shape != self._shape
+        if changed:
+            self._shape = shape
+            self.steps.pack_forget()
+            self.more.pack_forget()
+            if visible:
+                self.steps.pack(fill="x", padx=(0, 6), pady=(0, 2))
+            self._more_text = None
+        refit = visible and (new > 0 or changed)
+        clipped = self._fit(cap) if refit else getattr(self, "_clipped", False)
+        if refit:
+            self._clipped = clipped
+        more = ""
+        if show_steps and self.lines:
+            if self.full:
+                more = "▴ Fewer steps"
+            elif not running:
+                more = f"▾ Show the {self.step_no or self.lines} steps"
+            elif clipped:
+                more = "▾ All steps"
+        if more != getattr(self, "_more_text", None):
+            self._more_text = more
+            if more:
+                self.more.configure(text=more)
+                self.more.pack(fill="x", padx=(32, 0), pady=(0, 3))
+            else:
+                self.more.pack_forget()
 
 
 class Panel:
@@ -433,6 +601,10 @@ class Panel:
             self._target_auto = True
         if self.target != before:
             self._refresh_placeholder()  # keep the hint in the box in step with where text goes
+        sig = (tuple(ids), self.target, chatting, bool(self.pending))
+        if sig == getattr(self, "_steer_sig", None):
+            return  # nothing changed: leave the widgets alone, so the bar doesn't flicker
+        self._steer_sig = sig
         for child in bar.winfo_children():
             child.destroy()
         if not running and not chatting:
@@ -499,22 +671,32 @@ class Panel:
     MIN_W, MIN_H = 480, 400  # smallest expanded size, before DPI scaling
 
     def apply_size(self):
-        self.text.configure(height=16 if self.expanded else 6)
-        self.expand_btn.configure(text="⤡" if self.expanded else "⤢")
-        self.win.update_idletasks()
+        """Size the panel. Only touches the window when something actually changed (re-sizing it on every
+        refresh made it flicker while tasks ran)."""
         size = self.app.settings.panel_size
-        if self.expanded and size:
+        fixed = bool(self.expanded and size)
+        lines = 3 if fixed else (16 if self.expanded else 6)
+        if int(self.text.cget("height")) != lines:
+            self.text.configure(height=lines)
+        glyph = "⤡" if self.expanded else "⤢"
+        if self.expand_btn.cget("text") != glyph:
+            self.expand_btn.configure(text=glyph)
+        self.win.update_idletasks()
+        if fixed:
             # A fixed size: let the transcript take whatever room is left, so the input never gets cut off.
-            self.text.configure(height=3)
             left, top, vw, vh = virtual_screen()
             width = max(self.app.px(self.MIN_W), min(size[0], vw))
             height = max(self.app.px(self.MIN_H), min(size[1], vh))
-            self.win.geometry(f"{width}x{height}")
         else:
             width = self.app.px(640 if self.expanded else 470)
-            self.win.geometry(f"{width}x{self.win.winfo_reqheight()}")
-        self.confirm_text.configure(wraplength=width - 60)
-        self._show_grips(self.expanded)
+            height = self.win.winfo_reqheight()
+        if (width, height) != (self.win.winfo_width(), self.win.winfo_height()):
+            self.win.geometry(f"{width}x{height}")
+        if int(str(self.confirm_text.cget("wraplength")) or 0) != width - 60:
+            self.confirm_text.configure(wraplength=width - 60)
+        if getattr(self, "_grips_on", None) != self.expanded:
+            self._grips_on = self.expanded
+            self._show_grips(self.expanded)
 
     def _show_grips(self, on: bool):
         for grip in self.grips:
@@ -827,56 +1009,57 @@ class Panel:
         t.configure(state="disabled")
 
     def render_tasks(self, tasks: list[Task]):
+        """The task cards. Widgets are kept and updated in place (rebuilding them every tick made the panel flicker)."""
         p = self.p
-        for child in self.tasks_frame.winfo_children():
-            child.destroy()
         tasks = [t for t in tasks if not getattr(t, "chat", False)]  # chat messages live in the transcript
         shown = [t for t in tasks if t.status == "running"]
         if self.expanded:
             shown += [t for t in tasks if t.status != "running"][: max(0, 6 - len(shown))]
+        shown.sort(key=lambda x: x.id)
         repeats = self.app.repeater.active()
-        if not shown and not repeats:
-            return
-        tk.Label(self.tasks_frame, text="TASKS", bg=p.bg, fg=p.accent, font=("Bahnschrift", 9)).pack(
-            anchor="w", pady=(8, 2))
+        if not hasattr(self, "cards"):
+            self.cards: dict[int, TaskCard] = {}
+            self.repeat_rows: dict[int, RepeatRow] = {}
+            self.tasks_title = tk.Label(self.tasks_frame, text="TASKS", bg=p.bg, fg=p.accent, font=("Bahnschrift", 9))
+        want_title = bool(shown or repeats)
+        if want_title != bool(self.tasks_title.winfo_ismapped()):
+            if want_title:
+                self.tasks_title.pack(anchor="w", pady=(8, 2))
+            else:
+                self.tasks_title.pack_forget()
+        # repeats
+        ids = [r.id for r in repeats]
+        for rid in [i for i in self.repeat_rows if i not in ids]:
+            self.repeat_rows.pop(rid).frame.destroy()
         for r in repeats:
-            row = tk.Frame(self.tasks_frame, bg=p.surface)
-            row.pack(fill="x", pady=2)
-            tk.Label(row, text="↻", bg=p.surface, fg=p.accent2, font=("Segoe UI Symbol", 11), width=2).pack(
-                side="left", padx=(6, 0))
-            info = tk.Frame(row, bg=p.surface)
-            info.pack(side="left", fill="x", expand=True, pady=3)
-            title = r.text if len(r.text) <= 48 else r.text[:47] + "…"
-            tk.Label(info, text=title, bg=p.surface, fg=p.fg, font=("Segoe UI", 10), anchor="w").pack(fill="x")
-            tk.Label(info, text=r.status(self.app.repeater.running(r))[:90], bg=p.surface, fg=p.muted,
-                     font=SMALL_FONT, anchor="w").pack(fill="x")
-            x = tk.Label(row, text="■", bg=p.surface, fg=p.muted, font=("Segoe UI Symbol", 10), cursor="hand2", padx=8)
-            x.pack(side="right")
-            x.bind("<Button-1>", lambda _e, i=r.id: (self.app.repeater.stop(i), self.app.refresh()))
+            row = self.repeat_rows.get(r.id)
+            if row is None:
+                row = self.repeat_rows[r.id] = RepeatRow(self, r)
+            row.update(r)
+        # task cards
+        ids = [t.id for t in shown]
+        for tid in [i for i in self.cards if i not in ids]:
+            self.cards.pop(tid).frame.destroy()
+        added = False
+        for t in shown:
+            if t.id not in self.cards:
+                self.cards[t.id] = TaskCard(self, t)
+                added = True
+        if added:  # keep the cards in order: repeats first, then tasks by number
+            for row in self.repeat_rows.values():
+                row.frame.pack_forget()
+            for card in self.cards.values():
+                card.frame.pack_forget()
+            for row in self.repeat_rows.values():
+                row.frame.pack(fill="x", pady=2)
+            for tid in ids:
+                self.cards[tid].frame.pack(fill="x", pady=2)
+            if self.expanded:
+                for grip in (*self.grips, self.corner):
+                    grip.lift()  # keep the resize grips above the new card
         spin = "◐◓◑◒"[int(time.monotonic() * 4) % 4]
-        for t in sorted(shown, key=lambda x: x.id):
-            row = tk.Frame(self.tasks_frame, bg=p.surface)
-            row.pack(fill="x", pady=2)
-            icon, col = {"running": (spin, p.accent), "done": ("✓", p.ok), "failed": ("!", p.danger),
-                         "stopped": ("■", p.muted)}[t.status]
-            tk.Label(row, text=icon, bg=p.surface, fg=col, font=("Segoe UI Symbol", 11), width=2).pack(side="left",
-                                                                                                    padx=(6, 0))
-            info = tk.Frame(row, bg=p.surface)
-            info.pack(side="left", fill="x", expand=True, pady=3)
-            tk.Label(info, text=f"#{t.id}  {t.title}", bg=p.surface, fg=p.fg, font=("Segoe UI", 10),
-                     anchor="w").pack(fill="x")
-            sub = t.progress if t.status == "running" else (t.reply[:80] if t.reply else t.status)
-            if sub:
-                tk.Label(info, text=sub[:90], bg=p.surface, fg=p.muted, font=SMALL_FONT, anchor="w").pack(fill="x")
-            if t.status == "running":
-                x = tk.Label(row, text="■", bg=p.surface, fg=p.danger, font=("Segoe UI Symbol", 10), cursor="hand2",
-                             padx=8)
-                x.pack(side="right")
-                x.bind("<Button-1>", lambda _e, i=t.id: self.app.tasks.stop(i))
-                st = tk.Label(row, text="✎", bg=p.surface, fg=p.accent, font=("Segoe UI Symbol", 10), cursor="hand2",
-                              padx=4)
-                st.pack(side="right")
-                st.bind("<Button-1>", lambda _e, i=t.id: (self.set_target(i), self.entry.focus_set()))
+        for t in shown:
+            self.cards[t.id].update(t, spin, self.app.settings.show_reasoning, self.expanded)
 
     def show_confirm(self, text: str | None):
         if text:
@@ -908,6 +1091,7 @@ class JarvisApp:
         self.rec_stop = threading.Event()
         self.prev_foreground = 0
         self.panel_moved = False
+        self._capture_hidden = False
         self._confirms: list[tuple[int, str, threading.Event, list]] = []
         self.local_models: list[dict] = []
         self.esc = EscWatcher(self.desktop.stop_all, self.desktop.injecting)
@@ -996,13 +1180,24 @@ class JarvisApp:
         exclude_from_capture(self.overlay.hwnd, True)
 
     def _hide_from_capture(self, hide: bool):
-        """Around Jarvis's own screenshots: hide its windows even when they're shown in screen shares."""
-        if not self.settings.show_in_screen_share:
+        """Keep Jarvis out of its own screenshots even when it's shown in screen shares.
+
+        Switching capture on and off around every screenshot made the windows flicker, so they're left out of
+        captures from a task's first screenshot until no task is running (see refresh), and shown again after.
+        """
+        if not self.settings.show_in_screen_share or not hide or self._capture_hidden:
             return
+        self._capture_hidden = True
         for h in self.our_hwnds():
-            exclude_from_capture(h, hide)
-        if hide:
-            time.sleep(0.05)
+            exclude_from_capture(h, True)
+        time.sleep(0.05)
+
+    def _show_in_capture_again(self):
+        if self._capture_hidden and not self.tasks.running():
+            self._capture_hidden = False
+            if self.settings.show_in_screen_share:
+                for h in self.our_hwnds():
+                    exclude_from_capture(h, False)
 
     def _passthrough(self, on: bool):
         """While a task uses the mouse, clicks go through Jarvis's windows to the app underneath."""
@@ -1075,7 +1270,8 @@ class JarvisApp:
     def point(self, x: int, y: int, label: str):
         hold = 6000 if self.settings.mode == "point" else 1200
         self.post(self.overlay.point, x, y, label, hold)
-        time.sleep(0.18 if self.settings.mode != "point" else 0.05)
+        # A moment to see where it's about to act (shorter when it only borrows the pointer for an instant).
+        time.sleep(0.05 if self.settings.mode == "point" else (0.1 if self.settings.share_mouse else 0.18))
 
     def confirm(self, task_id: int, summary: str) -> bool:
         ev, box = threading.Event(), [False]
@@ -1100,8 +1296,13 @@ class JarvisApp:
     def _note(self, task_id: int, kind: str, text: str):
         if not self.panel:
             return
-        prefix = f"#{task_id} " if self.tasks.running_count() > 1 else ""
-        self.panel.add_note(kind, text, prefix)
+        task = self.tasks.tasks.get(task_id)
+        if task is not None and task.chat:
+            self.panel.add_note(kind, text)  # a chat answer's reasoning goes above the answer in the transcript
+            return
+        # A task's steps live on its card, with the task, and in the callout by the character.
+        self.panel.render_tasks(self.tasks.recent())
+        self._progress_bubble(self.tasks.running())
 
     def toggle_reasoning(self):
         s = self.settings
@@ -1149,6 +1350,7 @@ class JarvisApp:
         self._progress_bubble(running)
         if not running:
             self.esc.active.clear()
+            self._show_in_capture_again()
 
     def _progress_bubble(self, running: list[Task]):
         """With the panel closed, keep a live note by the orb of what Jarvis is doing, so you know it's on it."""
@@ -1161,9 +1363,10 @@ class JarvisApp:
             return  # let the answer that was just shown be read first
         if len(running) == 1:
             t = running[0]
-            text = f"Working on: {t.title}\n{t.progress}\nTo steer it, click the mic and say what to change."
+            text = f"{t.title}\n{callout(t, self.settings.show_reasoning)}"
         else:
-            lines = [f"#{t.id} {t.title[:30]}: {t.detail[:40] or 'starting'} ({t.elapsed}s)" for t in running[:4]]
+            lines = [f"#{t.id} {t.title[:30]}: {(last_step(t, 'think') if self.settings.show_reasoning else '') or t.detail[:40] or 'starting'}"[:110]
+                     for t in running[:4]]
             text = f"{len(running)} tasks running\n" + "\n".join(lines)
         if text != getattr(self, "_last_progress", ""):
             self._last_progress = text

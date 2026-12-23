@@ -19,17 +19,20 @@ from .agent import MUTATING, POINT_ALLOWED, Executor, NullUI, Result, Stopped, d
 from .config import Settings
 from .desktop import Desktop
 
-LOCAL_LONG_EDGE = 1024  # smaller screenshots keep a small model on an integrated GPU quick
+LOCAL_LONG_EDGE = 768  # default; smaller screenshots mean fewer image tokens, which is most of a local step
+LOCAL_EDGES = (640, 768, 1024, 1280)
+_WARNED_CROWDED = False
 
 SYSTEM = """You are Jarvis, a voice assistant that operates the user's Windows 11 PC. Every user message has a \
 screenshot of their screen. This is their real computer.
 
-To do something on the screen, call the computer_use tool, one action per call. After each action you get a new \
-screenshot. Coordinates are [x, y] on a 0 to 1000 grid over the screenshot: [0, 0] is the top-left corner and \
+To do something on the screen, call the computer_use tool. After your actions you get a new screenshot. When \
+the next few actions don't depend on seeing the screen change, make several calls in one reply (up to 5), for \
+example click a box, type the text, then press Enter. That saves time. Coordinates are [x, y] on a 0 to 1000 grid over the screenshot: [0, 0] is the top-left corner and \
 [1000, 1000] the bottom-right. Aim at the centre of the thing you want.
 
-In every tool call, fill in reason with one short sentence about what you see and why you are doing this \
-action. The user reads it to follow your thinking.
+In every tool call, fill in reason with one short sentence (under 15 words) about what you see and why you are \
+doing this action. The user reads it to follow your thinking.
 
 Tips: to open an app, press the Windows key (key: ["win"]), type its name, then press Enter. Use keyboard \
 shortcuts when you can. If something didn't work after two tries, stop and say what blocked you.
@@ -52,7 +55,7 @@ TOOL = {
     "type": "function",
     "function": {
         "name": "computer_use",
-        "description": "Use the mouse and keyboard on the user's screen. One action per call.",
+        "description": "Use the mouse and keyboard on the user's screen. One action per call; several calls per reply are fine.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -105,6 +108,13 @@ class LocalUnavailable(RuntimeError):
 def png_b64(img) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def jpeg_b64(img) -> str:
+    """Screenshots as JPEG: a few times smaller than PNG and quicker to encode and send (same image tokens)."""
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=85)
     return base64.b64encode(buf.getvalue()).decode()
 
 
@@ -403,11 +413,12 @@ class LocalAgent:
     def _shot(self) -> tuple[str, int, int]:
         img = self.screen.grab()
         w, h = img.size
-        scale = min(1.0, LOCAL_LONG_EDGE / max(w, h))
+        edge = getattr(self.settings, "local_screenshot", LOCAL_LONG_EDGE) or LOCAL_LONG_EDGE
+        scale = min(1.0, edge / max(w, h))
         if scale < 1.0:
             img = img.resize((max(1, round(w * scale)), max(1, round(h * scale))))
         g = self.screen.geometry
-        return png_b64(img), g.shot_width, g.shot_height
+        return jpeg_b64(img), g.shot_width, g.shot_height
 
     def _forget_old_screens(self) -> None:
         """A small model has a small memory: keep only the newest screenshot in the conversation."""
@@ -416,9 +427,31 @@ class LocalAgent:
                 m.pop("images")
                 m["content"] = (m.get("content") or "") + " [old screenshot removed]"
 
+    def crowded_note(self) -> str:
+        """LM Studio with several models loaded at once splits the graphics memory between them, and every step
+        gets much slower. Say so (once per run of Jarvis), naming the extra models."""
+        global _WARNED_CROWDED
+        backend, url, model = self.settings.local_target()
+        if _WARNED_CROWDED or backend != "lmstudio":
+            return ""
+        _WARNED_CROWDED = True
+        try:
+            loaded = [m["id"] for m in list_local_models(backend, url, timeout=2.0, http=self._http or Http())
+                      if m.get("loaded")]
+        except Exception:
+            return ""
+        others = [m for m in loaded if m != model]
+        if not others:
+            return ""
+        return (f"LM Studio also has {', '.join(others)} loaded. Models share your graphics memory, so each "
+                f"step is slower. Eject the ones I'm not using in LM Studio to speed me up.")
+
     def run(self, text: str, attachments: list | None = None) -> Result:
         s = self.settings
         atts = list(attachments or [])
+        crowded = self.crowded_note()
+        if crowded:
+            emit(self.ui, "error", crowded)
         self.stop.clear()
         if not self.parallel():
             self.desktop.stop_all.clear()
@@ -500,7 +533,7 @@ class LocalAgent:
                 for c, r in zip(calls, results):
                     self.messages.append({"role": "tool", "tool_name": "computer_use", "content": r,
                                           "tool_call_id": c.get("id", "") if isinstance(c, dict) else ""})
-                time.sleep(0.3)  # let the screen settle
+                time.sleep(0.2)  # let the screen settle
                 with self.desktop.lock:
                     img, shot_w, shot_h = self._shot()
                 self._forget_old_screens()

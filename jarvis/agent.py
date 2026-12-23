@@ -8,6 +8,7 @@ from typing import Any, Callable, Protocol
 
 from . import inputs
 from .config import FAST_MODE_MODELS, Settings
+from . import desktop as desk
 from .desktop import Desktop, bring_to_front
 from .screen import Geometry, image_block
 
@@ -133,6 +134,8 @@ class Result:
 PAUSED_NOTE = "Paused while you use the mouse. I'll carry on when it's still for 3 s (Esc twice to stop)…"
 PAUSE_STILL_SECONDS = 3.0
 PAUSE_LIMIT = 600  # seconds
+HANDS_ON_MS = 3000  # input this recent means you're using the PC: give your window back after each action
+TYPING_PAUSE_MS = 800  # wait for this much quiet from your keyboard before typing into Jarvis's window
 
 
 def emit(ui, kind: str, text: str) -> None:
@@ -157,6 +160,12 @@ class Executor:
         self.desktop = desktop or Desktop()
         self.injecting = self.desktop.injecting
         self.geometry: Geometry = screen.geometry
+        self.target_window = 0  # the window this task last clicked in: its typing goes there
+        self.last_xy: tuple[int, int] | None = None
+
+    @property
+    def sharing(self) -> bool:
+        return bool(getattr(self.settings, "share_mouse", False))
 
     @property
     def expected_cursor(self):
@@ -173,7 +182,7 @@ class Executor:
     def check_stop(self) -> None:
         if self.stopped():
             raise Stopped("Stopped.")
-        if self.desktop.took_over():
+        if not self.sharing and self.desktop.took_over():
             self.wait_for_mouse()
 
     def wait_for_mouse(self) -> None:
@@ -214,6 +223,59 @@ class Executor:
         inputs.glide_to(x, y)
         self.expected_cursor = (x, y)
 
+    # -- sharing the PC: act without taking the mouse or keyboard away from the person
+    def mouse_at(self, coord, label: str, act) -> None:
+        """A click or scroll at coord. When sharing, borrow the pointer for an instant and put it back."""
+        if not self.sharing or (coord is None and not self.last_xy):
+            self.go(coord, label)
+            act()
+            return
+        x, y = self.xy(coord) if coord is not None else self.last_xy  # no spot given: where Jarvis last acted
+        self.last_xy = (x, y)
+        self.ui.point(x, y, label)  # Jarvis's own pointer shows where it's acting
+        hands_on = inputs.idle_ms() < HANDS_ON_MS
+        yours = desk.foreground_window()
+        self.target_window = desk.window_at(x, y) or self.target_window
+        give_up = time.monotonic() + PAUSE_LIMIT
+        while True:
+            try:
+                inputs.borrow(x, y, act)
+                break
+            except inputs.Busy:
+                if time.monotonic() > give_up:
+                    raise Stopped("I waited 10 minutes for you to let go of the mouse button. Ask again when "
+                                  "you're ready.")
+                self.ui.status("Waiting for you to let go of the mouse button…")
+                self._sleep(0.2)
+        self.give_back(yours, hands_on)
+
+    def give_back(self, yours: int, hands_on: bool) -> None:
+        """If you were working in another window, put the keyboard back in it."""
+        if (hands_on and yours and yours != self.target_window and yours not in self.desktop.our_windows
+                and desk.is_window(yours)):
+            time.sleep(0.05)
+            bring_to_front(yours)
+
+    def keyboard(self, act) -> None:
+        """Type or press keys in the window Jarvis is working in, then hand the keyboard back."""
+        target = self.target_window
+        yours = desk.foreground_window()
+        if not self.sharing or not target or yours == target or not desk.is_window(target):
+            act()
+            return
+        # You're typing somewhere else: wait for a pause, so your keys and Jarvis's don't mix.
+        end = time.monotonic() + 8
+        while inputs.idle_ms() < TYPING_PAUSE_MS and time.monotonic() < end:
+            self.ui.status("Waiting for a pause in your typing…")
+            self._sleep(0.1)
+        hands_on = inputs.idle_ms() < HANDS_ON_MS + 8000
+        bring_to_front(target)
+        time.sleep(0.05)
+        try:
+            act()
+        finally:
+            self.give_back(yours, hands_on)
+
     def screenshot(self, region=None) -> list[dict]:
         return [image_block(self.screen.grab(region))]
 
@@ -249,13 +311,13 @@ class Executor:
             self._sleep(float(inp.get("duration", 1)))
             return "OK"
         if name == "mouse_move":
+            # Hovering needs the real pointer to stay there (a menu closes when it leaves), so this one moves it.
             self.go(inp.get("coordinate"), "here")
             return "OK"
         if name in ("left_click", "right_click", "middle_click", "double_click", "triple_click"):
-            self.go(inp.get("coordinate"), "click")
             button = {"right_click": "right", "middle_click": "middle"}.get(name, "left")
             count = {"double_click": 2, "triple_click": 3}.get(name, 1)
-            inputs.click(button, count, mods)
+            self.mouse_at(inp.get("coordinate"), "click", lambda: inputs.click(button, count, mods))
             return "OK"
         if name == "left_click_drag":
             self.go(inp.get("start_coordinate"), "drag")
@@ -271,17 +333,18 @@ class Executor:
             inputs.mouse_button(name == "left_mouse_down")
             return "OK"
         if name == "scroll":
-            self.go(inp.get("coordinate"), "scroll")
-            inputs.scroll(inp.get("scroll_direction", "down"), int(inp.get("scroll_amount", 3)), mods)
+            direction, amount = inp.get("scroll_direction", "down"), int(inp.get("scroll_amount", 3))
+            self.mouse_at(inp.get("coordinate"), "scroll", lambda: inputs.scroll(direction, amount, mods))
             return "OK"
         if name == "type":
-            inputs.type_text(str(inp.get("text", "")), should_stop=self.stopped)
+            self.keyboard(lambda: inputs.type_text(str(inp.get("text", "")), should_stop=self.stopped))
             return "OK"
         if name == "key":
-            inputs.press_combo(str(inp.get("text", "")), int(inp.get("repeat", 1) or 1))
+            self.keyboard(lambda: inputs.press_combo(str(inp.get("text", "")), int(inp.get("repeat", 1) or 1)))
             return "OK"
         if name == "hold_key":
-            inputs.hold_combo(str(inp.get("text", "")), float(inp.get("duration", 1)), self.stopped)
+            self.keyboard(lambda: inputs.hold_combo(str(inp.get("text", "")), float(inp.get("duration", 1)),
+                                                    self.stopped))
             return "OK"
         raise ValueError(f"Unsupported action: {name}")
 

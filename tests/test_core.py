@@ -198,7 +198,7 @@ def test_takeover_pauses_then_carries_on(monkeypatch):
         SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "done"}]),
     ])
     ui = RecUI()
-    a = Agent(Settings(), FakeScreen(), ui=ui, client=client)
+    a = Agent(Settings(share_mouse=False), FakeScreen(), ui=ui, client=client)
     r = a.run("go")
     assert r.ok and r.text == "done"
     assert any(s.startswith("Paused while you use the mouse") for s in ui.statuses)
@@ -454,7 +454,7 @@ def test_lmstudio_openai_format(no_real_input):
     first, second, _third = http.bodies
     assert first["model"] == "qwen/qwen3-vl-4b"
     user = first["messages"][1]
-    assert user["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert user["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     tool = [m for m in second["messages"] if m["role"] == "tool"][0]
     assert tool["tool_call_id"] == "abc" and tool["content"] == "OK"
     asst = [m for m in second["messages"] if m["role"] == "assistant"][0]
@@ -638,7 +638,7 @@ def test_moving_the_mouse_pauses_then_carries_on(monkeypatch):
     desktop = Desktop()
     desktop.expected_cursor = (10, 10)
     ui = RecUI()
-    ex = Executor(FakeScreen(), Settings(), ui, threading.Event(), desktop)
+    ex = Executor(FakeScreen(), Settings(share_mouse=False), ui, threading.Event(), desktop)
     ex.check_stop()  # returns instead of raising
     assert not desktop.stop_all.is_set()
     assert desktop.expected_cursor is None
@@ -1051,3 +1051,98 @@ def test_richtext_segments_and_plain():
     assert ("Plan", ("j", "h")) in segs and ("Bold", ("j", "bullet0", "b")) in segs
     assert ("code\n", ("j", "codeblock")) in segs and ("x", ("j", "code")) in segs
     assert plain("**Hi** there\n- one") == "Hi there\none"
+
+
+# ---------------------------------------------------------------- v0.9: sharing the PC, steps with each task
+def test_borrow_clicks_then_puts_the_pointer_back(monkeypatch):
+    pos = fake_cursor(monkeypatch)
+    pos[:] = [5, 6]
+    seen = []
+    inputs.borrow(400, 300, lambda: seen.append(inputs.cursor_pos()))
+    assert seen == [(400, 300)] and inputs.cursor_pos() == (5, 6)
+
+
+def test_borrow_waits_while_you_hold_a_button(monkeypatch):
+    monkeypatch.setattr(inputs, "key_state", lambda vk: vk == 0x01)
+    with pytest.raises(inputs.Busy):
+        inputs.borrow(1, 1, lambda: None, wait=0.1)
+
+
+def test_sharing_mode_never_takes_the_mouse(monkeypatch):
+    from jarvis import desktop
+
+    pos = fake_cursor(monkeypatch)
+    pos[:] = [7, 7]
+    clicks, glides = [], []
+    monkeypatch.setattr(inputs, "click", lambda *a, **k: clicks.append(inputs.cursor_pos()))
+    monkeypatch.setattr(inputs, "glide_to", lambda *a, **k: glides.append(a))
+    monkeypatch.setattr(inputs, "type_text", lambda *a, **k: None)
+    monkeypatch.setattr(desktop, "window_at", lambda x, y: 42)
+    fronts = []
+    monkeypatch.setattr(desktop, "bring_to_front", lambda h: fronts.append(h))
+    monkeypatch.setattr(agent_mod, "bring_to_front", lambda h: fronts.append(h))
+    monkeypatch.setattr(desktop, "foreground_window", lambda: 99)  # you're working in another window
+    monkeypatch.setattr(desktop, "is_window", lambda h: True)
+    monkeypatch.setattr(inputs, "idle_ms", lambda: 100)  # ...and using it right now
+    monkeypatch.setattr(agent_mod, "TYPING_PAUSE_MS", 0)
+    s = Settings()
+    assert s.share_mouse
+    ex = Executor(FakeScreen(), s, RecUI(), threading.Event())
+    ex.run("left_click", {"coordinate": [100, 100]})
+    assert len(clicks) == 1 and clicks[0] != (7, 7)  # clicked at the target...
+    assert inputs.cursor_pos() == (7, 7) and not glides  # ...and your pointer is back where you left it
+    assert ex.target_window == 42 and fronts == [99]  # your window gets the keyboard back
+    fronts.clear()
+    ex.run("type", {"text": "hi"})
+    assert fronts == [42, 99]  # typed into Jarvis's window, then handed it back to you
+
+
+def test_callout_shows_the_step_reasoning():
+    from jarvis.tasks import callout, last_step
+    from jarvis.tasks import Task
+
+    t = Task(1, "find the weather", agent=None, detail="Clicking…")
+    t.trace = [(1, "think", "I need a browser"), (2, "act", "Click at (10, 10)"), (3, "think", "Now search")]
+    assert last_step(t, "think") == "Now search" and last_step(t, "act") == "Click at (10, 10)"
+    text = callout(t)
+    assert "Step 2: Now search" in text and "→ Click at (10, 10)" in text
+    assert "Step" not in callout(t, reasoning=False)
+
+
+def test_trace_total_counts_past_the_cap():
+    from jarvis.tasks import Task, TaskUI
+
+    class M:
+        app = None
+
+    t = Task(1, "x", agent=None)
+    m = M()
+    m.tasks = {1: t}
+    ui = TaskUI(m, 1)
+    for i in range(205):
+        ui.note("act", f"step {i}")
+    assert len(t.trace) == 200 and t.trace_total == 205
+
+
+def test_warns_once_when_lm_studio_has_extra_models_loaded(monkeypatch):
+    from jarvis import local_agent as la
+
+    monkeypatch.setattr(la, "_WARNED_CROWDED", False)
+    monkeypatch.setattr(la, "list_local_models", lambda *a, **k: [
+        {"id": "qwen/qwen3-vl-4b", "loaded": True}, {"id": "qwen/qwen4-35b-a3b", "loaded": True},
+        {"id": "google/gemma-4-e4b", "loaded": False}])
+    a = la.LocalAgent(Settings(local_backend="lmstudio"), FakeScreen(), ui=RecUI(), http=object())
+    note = a.crowded_note()
+    assert "qwen/qwen4-35b-a3b" in note and "gemma" not in note
+    assert a.crowded_note() == ""  # once is enough
+
+
+def test_local_screenshots_are_small_jpegs():
+    import base64 as b64
+
+    from jarvis.local_agent import LocalAgent
+
+    a = LocalAgent(Settings(local_screenshot=640), FakeScreen(), ui=RecUI(), http=object())
+    data, _w, _h = a._shot()
+    img = Image.open(__import__("io").BytesIO(b64.b64decode(data)))
+    assert img.format == "JPEG" and max(img.size) == 640

@@ -30,6 +30,7 @@ class Task:
     started: float = field(default_factory=time.monotonic)
     ended: float = 0.0
     trace: list = field(default_factory=list)  # (seconds in, kind, text): what it thought and did, step by step
+    trace_total: int = 0  # lines ever added to trace (it keeps only the last 200)
     attachments: list = field(default_factory=list)  # files and pictures given with the request
     chat: bool = False  # a Chat mode message (no clicking)
 
@@ -72,6 +73,7 @@ class TaskUI:
         if task.trace and task.trace[-1][1:] == (kind, text):
             return  # the same line twice in a row adds nothing
         task.trace.append((task.elapsed, kind, text))
+        task.trace_total = getattr(task, "trace_total", 0) + 1
         del task.trace[:-200]
         fn = getattr(self.m.app, "note", None)
         if fn:
@@ -331,3 +333,25 @@ def friendly_error(e: Exception) -> str:
     if name == "BadRequestError":
         return f"The request was rejected: {msg[:300]}"
     return msg or name
+
+def last_step(task: Task, kind: str) -> str:
+    """The newest line of one kind in a task's trace: its latest thought ("think"/"say") or action ("act")."""
+    kinds = ("think", "say") if kind == "think" else (kind,)
+    for _at, k, text in reversed(task.trace):
+        if k in kinds:
+            return text
+    return ""
+
+
+def callout(task: Task, reasoning: bool = True) -> str:
+    """What the bubble by the character says while a task runs: the step's reasoning, then what it's doing."""
+    lines = []
+    thought = last_step(task, "think") if reasoning else ""
+    if thought:
+        steps = sum(1 for _a, k, _t in task.trace if k in ("think", "say"))
+        lines.append(f"💭 Step {steps}: {thought[:160]}")
+    act = last_step(task, "act")
+    if act and reasoning:
+        lines.append(f"→ {act[:90]}")
+    lines.append(f"{task.detail[:70] or 'Starting…'}  ·  {task.elapsed}s")
+    return "\n".join(lines)

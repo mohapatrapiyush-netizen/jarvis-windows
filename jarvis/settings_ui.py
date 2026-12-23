@@ -96,6 +96,9 @@ class SettingsWindow:
         self._entry(g, "Shortcut", "hotkey", s.hotkey, hint="For example ctrl+space or ctrl+alt+j")
         self._spin(g, "Follow-up window (seconds)", "follow_up_seconds", s.follow_up_seconds, 0, 3600, 30)
         self._check(g, "Start Jarvis when I sign in to Windows", "start_with_windows", s.start_with_windows)
+        self._check(g, "Let me keep using the mouse while Jarvis works", "share_mouse", s.share_mouse,
+                    "Jarvis borrows the pointer for a split second per click and puts it back, and gives your "
+                    "window the keyboard back after typing. Off: it moves your mouse, and moving it pauses Jarvis.")
 
         # ---------------- Appearance
         a = tabs["Appearance"]
@@ -165,6 +168,8 @@ class SettingsWindow:
         self._local_model_picker(ai, "Ollama model", "local_model", s.local_model, "ollama", "local_url",
                                  hint="The models you've pulled in Ollama ('ollama pull <name>').")
         self._entry(ai, "Ollama address", "local_url", s.local_url)
+        self._combo(ai, "Local screenshot size", "local_screenshot", str(s.local_screenshot),
+                    {"640": "Small (fastest)", "768": "Medium (default)", "1024": "Large", "1280": "Largest (slow)"})
         self._check(ai, "Demo mode (no key, nothing leaves this PC)", "demo", s.demo)
 
         # ---------------- Privacy
@@ -468,12 +473,16 @@ class SettingsWindow:
                   "theme", "appearance", "avatar_size", "panel_expanded", "show_in_screen_share", "voice",
                   "whisper_model", "speak_replies", "tts_engine", "tts_voice", "tts_rate", "tts_pitch", "model",
                   "effort", "fast_mode", "max_parallel", "max_turns", "demo", "provider", "local_model",
-                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "character"):
+                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "character", "share_mouse"):
             try:
                 setattr(s, k, self._value(k))
             except (tk.TclError, ValueError):
                 pass
         s.screenshot_long_edge = int(self._value("screenshot_long_edge"))
+        try:
+            s.local_screenshot = int(self._value("local_screenshot"))
+        except (tk.TclError, ValueError):
+            pass
         s.opacity = int(self._value("opacity_pct")) / 100
         s.hotkey = (s.hotkey or "ctrl+space").strip().lower()
         s.validate()

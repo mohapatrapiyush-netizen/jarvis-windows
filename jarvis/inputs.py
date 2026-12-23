@@ -148,6 +148,28 @@ if sys.platform == "win32":
 
     def key_state(vk: int) -> bool:
         return bool(user32.GetAsyncKeyState(vk) & 0x8000)
+
+    class RECT(ctypes.Structure):
+        _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG),
+                    ("bottom", wintypes.LONG)]
+
+    def clip_cursor(xy: tuple[int, int] | None) -> None:
+        """Pin the pointer to one pixel (None lets it go again)."""
+        if xy is None:
+            user32.ClipCursor(None)
+        else:
+            x, y = xy
+            user32.ClipCursor(ctypes.byref(RECT(int(x), int(y), int(x) + 1, int(y) + 1)))
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+    def idle_ms() -> int:
+        """Milliseconds since the person last used the keyboard or mouse (our own input counts too)."""
+        info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+        if not user32.GetLastInputInfo(ctypes.byref(info)):
+            return 10 ** 6
+        return (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
 else:  # Lets tests import this module on Linux/macOS.
     _fake_cursor = [0, 0]
 
@@ -167,6 +189,12 @@ else:  # Lets tests import this module on Linux/macOS.
 
     def key_state(vk: int) -> bool:
         return False
+
+    def clip_cursor(xy) -> None:
+        pass
+
+    def idle_ms() -> int:
+        return 10 ** 6
 
 
 BUTTONS = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010), "middle": (0x0020, 0x0040)}
@@ -262,3 +290,37 @@ def type_text(text: str, should_stop=lambda: False) -> None:
         units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
         _send(*[_unicode(u) for u in units], *[_unicode(u, up=True) for u in units])
         time.sleep(0.004)
+
+
+class Busy(Exception):
+    """The person is holding a mouse button, so Jarvis can't borrow the pointer right now."""
+
+
+def buttons_held() -> bool:
+    return any(key_state(vk) for vk in (0x01, 0x02, 0x04))  # left, right, middle
+
+
+def borrow(x: int, y: int, act, wait: float = 5.0) -> None:
+    """Do one mouse action at (x, y) without taking the mouse away from the person.
+
+    Windows has one real pointer and sends a click to wherever it is. So Jarvis borrows it for a few hundredths
+    of a second: jump to the target, pin it there (so a hand on the mouse can't move it mid-click), act, then put
+    it back where the person left it. It never clicks in the middle of someone's drag.
+    """
+    end = time.monotonic() + wait
+    while buttons_held():
+        if time.monotonic() > end:
+            raise Busy("You're holding a mouse button.")
+        time.sleep(0.05)
+    home = cursor_pos()
+    move_to(x, y)
+    try:
+        clip_cursor((x, y))
+        time.sleep(0.015)  # apps need a moment to notice what's under the pointer
+        if cursor_pos() != (int(x), int(y)):
+            move_to(x, y)
+        act()
+        time.sleep(0.03)
+    finally:
+        clip_cursor(None)
+        move_to(*home)

@@ -31,10 +31,50 @@ def bring_to_front(hwnd: int) -> None:
         return
     if u.IsIconic(hwnd):
         u.ShowWindow(hwnd, 9)  # SW_RESTORE
-    # Windows only lets the foreground app hand over focus; a no-op Alt press satisfies that rule.
-    inputs.key_down(0x12)
-    inputs.key_up(0x12)
-    u.SetForegroundWindow(hwnd)
+    fg = u.GetForegroundWindow()
+    if fg == hwnd:
+        return
+    # Windows only lets the foreground app hand over focus. Joining its input queue for a moment satisfies
+    # that rule without pressing any key in your window.
+    k = ctypes.windll.kernel32
+    ours = k.GetCurrentThreadId()
+    theirs = u.GetWindowThreadProcessId(fg, None) if fg else 0
+    joined = bool(theirs and theirs != ours and u.AttachThreadInput(ours, theirs, True))
+    try:
+        u.BringWindowToTop(hwnd)
+        u.SetForegroundWindow(hwnd)
+    finally:
+        if joined:
+            u.AttachThreadInput(ours, theirs, False)
+    if u.GetForegroundWindow() != hwnd:
+        # Fallback: a no-op Alt press also satisfies the rule.
+        inputs.key_down(0x12)
+        inputs.key_up(0x12)
+        u.SetForegroundWindow(hwnd)
+
+
+def window_at(x: int, y: int) -> int:
+    """The top-level window at a screen point."""
+    if sys.platform != "win32":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    u = ctypes.windll.user32
+    u.WindowFromPoint.restype = wintypes.HWND
+    u.WindowFromPoint.argtypes = (wintypes.POINT,)
+    u.GetAncestor.restype = wintypes.HWND
+    u.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    h = u.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+    return int(u.GetAncestor(h, 2) or 0) if h else 0  # GA_ROOT
+
+
+def is_window(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.user32.IsWindow(hwnd))
 
 
 class Desktop:

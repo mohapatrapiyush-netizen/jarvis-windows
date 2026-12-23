@@ -84,6 +84,8 @@ class Settings:
     character: str = "orb"  # who the avatar is: see characters.CHARACTERS
     panel_size: list = field(default_factory=list)  # [width, height] of the expanded panel, in pixels
     show_reasoning: bool = True  # write what Jarvis is thinking and doing into the panel as it works
+    local_screenshot: int = 768  # long edge of screenshots for the local model: smaller is faster
+    share_mouse: bool = True  # borrow the pointer for an instant per click instead of taking it over
     # System
     hotkey: str = "ctrl+space"
     start_with_windows: bool = False
@@ -139,6 +141,10 @@ class Settings:
                 and all(isinstance(v, (int, float)) for v in self.panel_size)):
             self.panel_size = []
         self.panel_size = [int(v) for v in self.panel_size]
+        try:
+            self.local_screenshot = min(1600, max(480, int(self.local_screenshot)))
+        except (TypeError, ValueError):
+            self.local_screenshot = 768
         if self.fast_mode and self.model not in FAST_MODE_MODELS:
             self.fast_mode = False
 

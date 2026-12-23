@@ -118,7 +118,8 @@ class Avatar:
             self.draw(time.monotonic() - self._t0)
         except tk.TclError:
             return
-        self.win.after(33, self._tick)
+        # Full speed while busy; idle breathing looks the same at half the frame rate and costs half the CPU.
+        self.win.after(33 if self.state != "idle" or time.monotonic() < self.flash_until else 66, self._tick)
 
     def draw(self, t: float) -> None:
         p, c = self.p, self.canvas
@@ -244,21 +245,30 @@ class Bubble:
         self.hide()
 
     def show(self, text: str, anchor_xy: tuple[int, int], ms: int = 7000, color: str | None = None, on_stop=None):
-        self.label.configure(text=text, fg=color or self.p.fg)
+        # Only change what differs: re-showing an unchanged bubble every second made it flicker.
+        fg = color or self.p.fg
+        if self.label.cget("text") != text or str(self.label.cget("fg")) != fg:
+            self.label.configure(text=text, fg=fg)
         self._on_stop = on_stop
-        if on_stop:
-            self.label.pack_configure(pady=(1, 0))
-            self.stop_btn.pack(fill="x", padx=1, pady=(0, 1))
-        else:
-            self.stop_btn.pack_forget()
-            self.label.pack_configure(pady=1)
+        if bool(on_stop) != getattr(self, "_stop_shown", False):
+            self._stop_shown = bool(on_stop)
+            if on_stop:
+                self.label.pack_configure(pady=(1, 0))
+                self.stop_btn.pack(fill="x", padx=1, pady=(0, 1))
+            else:
+                self.stop_btn.pack_forget()
+                self.label.pack_configure(pady=1)
         w = self.win
         w.update_idletasks()
         ax, ay = anchor_xy
         bw, bh = w.winfo_reqwidth(), w.winfo_reqheight()
-        w.geometry(f"+{max(0, ax - bw - 8)}+{max(0, ay - bh - 6)}")
-        w.deiconify()
-        w.attributes("-topmost", True)
+        geo = f"{bw}x{bh}+{max(0, ax - bw - 8)}+{max(0, ay - bh - 6)}"
+        if geo != getattr(self, "_geo", ""):
+            self._geo = geo
+            w.geometry(geo)
+        if not w.winfo_viewable():
+            w.deiconify()
+            w.attributes("-topmost", True)
         if self._job:
             w.after_cancel(self._job)
         self._job = w.after(ms, self.hide) if ms else None
