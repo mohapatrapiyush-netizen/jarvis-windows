@@ -75,6 +75,39 @@ def parse(text: str) -> tuple[str, int, int | None] | None:
     return rest, interval, count
 
 
+SEPARATOR = re.compile(r"^\s*(?:-{3,}|={3,}|_{3,})\s*$")
+_BODY = "\u2063BODY\u2063"  # stands in for the lines after the first while the first line is parsed
+
+
+def split_requests(text: str) -> list[str]:
+    """One message is one request, however many lines it has. A line of just "---" separates requests that
+    should run as separate tasks at the same time."""
+    out, cur = [], []
+    for line in text.splitlines():
+        if SEPARATOR.match(line):
+            out.append("\n".join(cur))
+            cur = []
+        else:
+            cur.append(line.rstrip())
+    out.append("\n".join(cur))
+    return [r.strip() for r in out if r.strip()]
+
+
+def parse_request(text: str) -> tuple[str, int, int | None] | None:
+    """parse() for a whole request: only its first line can make it a repeat ("repeat 3 times:" then the steps
+    below it), so words like "twice" or "every hour" deep inside a long prompt don't turn it into one."""
+    head, _, body = text.strip().partition("\n")
+    body = body.strip()
+    if not body:
+        return parse(head)
+    rep = parse(f"{head} {_BODY}")
+    if not rep:
+        return None
+    task, interval, count = rep
+    task = task.replace(_BODY, "").strip(" ,:;-.")
+    return (f"{task}\n{body}" if task else body), interval, count
+
+
 @dataclass
 class Repeat:
     id: int

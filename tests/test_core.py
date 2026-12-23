@@ -1280,3 +1280,16 @@ def test_claude_requests_ask_for_compaction():
     a.run("hello")
     req = client.requests[0]
     assert "compact-2026-01-12" in req["betas"] and req["context_management"]["edits"][0]["type"] == "compact_20260112"
+
+
+def test_long_prompt_is_one_request_and_dashes_split():
+    from jarvis.repeat import parse_request, split_requests
+
+    long = "Open the quiz in Chrome\nRead each question carefully\nClick the right answer twice if needed\nThen submit"
+    assert split_requests(long) == [long]
+    assert parse_request(long) is None  # "twice" deep in the prompt doesn't make it a repeat
+    assert split_requests("open notepad\n---\ncheck my inbox\n  ===  \n\n") == ["open notepad", "check my inbox"]
+    assert parse_request("repeat 3 times:\nopen the page\nclick next") == ("open the page\nclick next", 0, 3)
+    assert parse_request("every 10 minutes check my inbox\nand reply to Asha") == (
+        "check my inbox\nand reply to Asha", 600, None)
+    assert parse_request("repeat 5 times: refresh the page") == ("refresh the page", 0, 5)

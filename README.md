@@ -21,8 +21,8 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
 - **Panel.** A HUD-style chat panel with a transcript, a live task list, mode chips (Chat, Act, Confirm, Point) and a
   model picker. Drag it by the header; minimize it back to the avatar, or expand it for a bigger view.
 - **Hotkey.** Ctrl+Space (changeable) opens the panel and starts listening. Speak, or just type.
-- **Up to 8 tasks at once.** Put several requests on separate lines (Shift+Enter), or ask while something is
-  running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
+- **Up to 8 tasks at once.** One message is one task, however long it is (Shift+Enter adds a new line). To start
+  several tasks at once, put a line of just `---` between them, or ask while something is running. Tasks think in parallel and take turns on the mouse and keyboard; a task is never allowed to click
   based on a screenshot that another task has since changed.
 - **Chat mode.** Pick **Chat** in the panel to just talk, like a normal chat app: Jarvis answers in the panel
   and never touches your PC. Replies stream in as they are written, with headings, lists, bold, code and links.

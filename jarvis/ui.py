@@ -9,7 +9,7 @@ import tkinter as tk
 
 from . import APP_NAME
 from .avatar import Avatar, Bubble
-from .repeat import Repeater, is_stop_command, parse as parse_repeat
+from .repeat import Repeater, is_stop_command, parse_request, split_requests
 from .config import MODELS, Settings, get_api_key
 from .desktop import Desktop, bring_to_front, foreground_window
 from .hotkeys import EscWatcher, HotkeyThread
@@ -27,7 +27,7 @@ WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_APPWINDOW = 0x00040000
-PLACEHOLDER = "Ask Jarvis…   (one request per line runs them in parallel)"
+PLACEHOLDER = "Ask Jarvis…   (Shift+Enter for a new line, a line of --- between requests runs them in parallel)"
 SHORT_MODEL = {"claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-haiku-5-5": "Haiku 5.5",
                "claude-fable-5-2": "Fable 5.2", "claude-opus-5": "Opus 5"}
 
@@ -1609,6 +1609,7 @@ class JarvisApp:
             text = lines[0]
         if not lines:
             return
+        requests = split_requests(text) or lines
         self.stop_listening(keep=False)
         said = " ".join(text.lower().split()).strip(" .!")
         if said in STOP_WORDS and (self.tasks.running() or self.repeater.active()):
@@ -1652,20 +1653,22 @@ class JarvisApp:
             self.refresh()
             return
         started = 0
-        for i, line in enumerate(lines):
-            if is_stop_command(line):
+        for i, line in enumerate(requests):
+            if "\n" not in line and is_stop_command(line):
                 n = self.repeater.stop_all()
                 self.panel.add("you", line)
                 self.notify(f"Stopped repeating ({n} repeat{'s' if n != 1 else ''})." if n else "Nothing is repeating.")
                 continue
-            rep = parse_repeat(line)
+            rep = parse_request(line)
             if rep:
                 task_text, interval, count = rep
                 if not self.tasks.running():
                     self.desktop.stop_all.clear()  # an earlier Esc-twice mustn't cancel this new repeat
                 job = self.repeater.add(task_text, interval, count)
                 self.panel.add("you", line)
-                self.notify(f"Okay, I'll do “{task_text}” {job.describe()}. Say “stop repeating”, press ■, "
+                short = " ".join(task_text.split())
+                short = short if len(short) <= 60 else short[:59] + "…"
+                self.notify(f"Okay, I'll do “{short}” {job.describe()}. Say “stop repeating”, press ■, "
                             "or press Esc twice to stop.")
                 started += 1
                 continue
@@ -1675,7 +1678,7 @@ class JarvisApp:
                 self.notify(result)
                 break
             started += 1
-            self.panel.add("you", line if len(lines) == 1 and len(self.tasks.tasks) <= 1 else f"#{result.id}  {line}",
+            self.panel.add("you", line if len(requests) == 1 and len(self.tasks.tasks) <= 1 else f"#{result.id}  {line}",
                            files=[a.name for a in mine])
         if started:
             self.esc.active.set()
