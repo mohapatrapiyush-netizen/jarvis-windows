@@ -33,6 +33,15 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
   BMP), PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and text or code files work; up to 10 files of 25 MB
   each. In Chat they are what you talk about; in Act mode they go with the task (for example "fill this form using
   the attached PDF"), and you can also attach files while steering a running task.
+- **Memory.** Jarvis remembers facts and preferences between tasks and chats. Say “remember that I use
+  Chrome for work”, “forget the Chrome thing” or “what do you remember?”. It also learns as it works: when it
+  notices something lasting (where something is, a name you use), it keeps a short note and tells you
+  (“🧠 Remembered: …”). See and edit everything under 🧠 in the panel header. Passwords and codes are never kept.
+- **Skills.** After a task, say “save that as a skill called check my inbox”. Next time, just say “check my
+  inbox” (or “use the inbox skill”) and Jarvis follows the saved steps instead of working them out again. Skills
+  are plain text files you can edit under 🧠 > Skills.
+- **Auto compaction.** Long tasks and chats don't lose the thread: the earlier part is summarised instead of
+  dropped (on Claude, the API's compaction; on the local model, a summary of the steps so far).
 - **Pick a character** for the floating avatar: Arc orb, Snowy owl, Little robot, Pup, Moon cat, Fox, Little ghost or Rune ring (Settings > Appearance). Each blinks, looks around while working and talks when it speaks.
 - **Pick your local model from a list** of what LM Studio or Ollama has downloaded (Settings > AI, or the model menu in the panel footer).
 - **See what it is thinking, step by step.** Each task's card in the panel lists its steps as they happen: the
@@ -182,6 +191,9 @@ jarvis/avatar.py   the animated arc-reactor avatar
 jarvis/chat_agent.py  Chat mode: streaming answers, history, local fallback
 jarvis/attachments.py reads pictures, PDFs, Office and text files
 jarvis/richtext.py Markdown in the panel
+jarvis/memory.py   memory notes, [remember: ...] markers, memory commands
+jarvis/skills.py   saved skills: create from a task, match by name, use
+jarvis/memory_ui.py the Memory & skills window
 jarvis/settings_ui.py  tabbed settings window
 jarvis/theme.py    colour themes, dark and light
 jarvis/tasks.py    up to 8 tasks in parallel

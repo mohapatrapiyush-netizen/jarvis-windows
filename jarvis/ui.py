@@ -189,7 +189,8 @@ class TaskCard:
         self.icon.pack(side="left", padx=(6, 0))
         info = tk.Frame(top, bg=p.surface)
         info.pack(side="left", fill="x", expand=True, pady=3)
-        self.title = tk.Label(info, text=f"#{task.id}  {task.title}", bg=p.surface, fg=p.fg, font=("Segoe UI", 10),
+        badge = f"  📘 {task.skill}" if getattr(task, "skill", "") else ""
+        self.title = tk.Label(info, text=f"#{task.id}  {task.title}{badge}", bg=p.surface, fg=p.fg, font=("Segoe UI", 10),
                               anchor="w", cursor="hand2")
         self.title.pack(fill="x")
         self.sub = tk.Label(info, text="", bg=p.surface, fg=p.muted, font=SMALL_FONT, anchor="w")
@@ -337,6 +338,7 @@ class Panel:
         btns.pack(side="right")
         self.expand_btn = self._icon(btns, "⤡" if self.expanded else "⤢", self.toggle_expand, "Expand")
         self.history_btn = self._icon(btns, "🕘", lambda: app.history_menu(self.history_btn))
+        self._icon(btns, "🧠", app.open_memory)
         for glyph, cmd in (("⚙", app.open_settings), ("—", app.minimize), ("✕", app.minimize)):
             self._icon(btns, glyph, cmd)
         btns.winfo_children()[0].pack_configure()
@@ -1382,6 +1384,8 @@ class JarvisApp:
             self.avatar.alert()
         else:
             self.panel.add("jarvis", task.reply, tag, stream_id=task.id if streamed else None)
+        for note in task.learned:
+            self.panel.add("sys", f"🧠 Remembered: {note}   (see or edit under 🧠)")
         if task.status != "stopped":
             from .richtext import plain
 
@@ -1625,6 +1629,9 @@ class JarvisApp:
             self.new_conversation()
             self.panel.clear_text()
             return
+        if len(lines) == 1 and not self.panel.pending and self.memory_command(lines[0]):
+            self.panel.clear_text()
+            return
         if not get_api_key() and not self.settings.demo and self.settings.provider == "claude":
             self.notify("Add an Anthropic API key first (Settings > AI), or turn on Demo mode.", error=True)
             self.open_settings(tab="AI")
@@ -1787,6 +1794,84 @@ class JarvisApp:
     # ------------------------------------------------------------------ settings, hotkey, tray
     def open_settings(self, welcome: bool = False, tab: str | None = None):
         SettingsWindow(self, welcome=welcome, tab=tab)
+
+    def open_memory(self, tab: str = "Memory"):
+        from .memory_ui import MemoryWindow
+
+        MemoryWindow(self, tab=tab)
+
+    def memory_command(self, text: str) -> bool:
+        """Requests about Jarvis's memory and skills, handled right here. True if it was one."""
+        from . import memory, skills
+
+        sk = skills.command(text)
+        mem = None if sk else memory.command(text)
+        if not sk and not mem:
+            return False
+        tm = self.tasks
+        if sk:
+            op, name, rest = sk
+            if op == "use":
+                skill = tm.skills.find(name)
+                if not skill:
+                    self.panel.add("you", text)
+                    self.notify(f"I don't have a skill called “{name}”. Say “what skills do you have?” to see them.")
+                    return True
+                return False if self._run_skill(text, skill, rest) else True
+            self.panel.add("you", text)
+            if op == "save":
+                task = tm.last_finished()
+                if not task:
+                    self.notify("There's no finished task to save yet. Ask me to do something first, then say "
+                                "“save that as a skill called …”.")
+                    return True
+                new = skills.from_task(name, task.text, task.trace)
+                tm.skills.save(new)
+                steps = sum(1 for ln in new.steps.splitlines() if ln[:1].isdigit())
+                self.notify(f"📘 Saved the skill “{new.name}” ({steps} steps, from “{task.title}”). Say “{new.name}” "
+                            "to use it. You can edit it under 🧠.")
+            elif op == "list":
+                names = [x.name for x in tm.skills.all()]
+                self.notify("My skills: " + ", ".join(f"“{n}”" for n in names) + "." if names else
+                            "I don't have any skills yet. After a task, say “save that as a skill called …”.")
+            elif op == "delete":
+                gone = tm.skills.delete(name)
+                self.notify(f"Deleted the skill “{gone.name}”." if gone else f"I don't have a skill called “{name}”.")
+            return True
+        op, arg = mem
+        self.panel.add("you", text)
+        if op == "remember":
+            if not self.settings.memory_on:
+                self.notify("My memory is off. Turn it on under 🧠 first.")
+            elif memory.is_secret(arg):
+                self.notify("That looks like a password or code, so I won't keep it.")
+            else:
+                m = tm.memory.add(arg, "you")
+                self.notify(f"🧠 I'll remember: {m.text}" if m else "I already have that.")
+        elif op == "forget":
+            gone = tm.memory.forget(arg)
+            self.notify("🧠 Forgotten: " + "; ".join(m.text for m in gone) if gone else
+                        f"I don't have a note about “{arg}”. Open 🧠 to see everything I remember.")
+        else:
+            n = len(tm.memory.items)
+            self.notify(f"I have {n} note{'s' if n != 1 else ''}. Here they are; you can edit them." if n else
+                        "I don't remember anything yet. Say “remember that …”, or let me learn as I work.")
+            self.open_memory()
+        return True
+
+    def _run_skill(self, text: str, skill, rest: str) -> bool:
+        if self.settings.mode == "chat":
+            self.set_mode("act")
+        result = self.tasks.submit(rest or skill.when, skill=skill)
+        self.panel.add("you", text)
+        if isinstance(result, str):
+            self.notify(result)
+            return False
+        self.notify(f"📘 Using the skill “{skill.name}”.")
+        self.esc.active.set()
+        bring_to_front(self.prev_foreground)
+        self.refresh()
+        return False
 
     def settings_saved(self, before: dict, key_changed: bool):
         s = self.settings

@@ -52,11 +52,30 @@ your own task's windows, don't close or rearrange windows you didn't open, and i
 another task used the screen, take a fresh screenshot and carry on."""
 
 
+COMPACT_BETA = "compact-2026-01-12"
+
+
+def memory_block(s: Settings) -> str:
+    """What Jarvis remembers and which skills it has, for any system prompt (empty when memory is off)."""
+    if not getattr(s, "memory_on", False):
+        return ""
+    from .memory import REMEMBER_RULE, MemoryStore
+    from .skills import SkillStore
+
+    parts = [MemoryStore().prompt(), SkillStore().prompt()]
+    if getattr(s, "learn_automatically", True):
+        parts.append(REMEMBER_RULE)
+    return "\n\n".join(p for p in parts if p)
+
+
 def build_system(s: Settings, parallel: bool = False) -> str:
     text = SYSTEM_PROMPT.format(name="Jarvis")
     text += "\n\n" + PERSONALITIES.get(s.personality, PERSONALITIES["butler"])
     if s.user_name.strip():
         text += f" Address the user as {s.user_name.strip()[:40]}."
+    mem = memory_block(s)
+    if mem:
+        text += "\n\n" + mem
     if parallel:
         text += "\n\n" + PARALLEL_NOTE
     if s.mode == "point":
@@ -436,7 +455,21 @@ class Agent:
         )
         if s.fast_mode and s.model in FAST_MODE_MODELS:
             kwargs["speed"] = "fast"
-        return self.client.beta.messages.create(**kwargs)
+        if getattr(s, "auto_compact", True) and not getattr(self, "_no_compact", False):
+            # Long tasks: when the context gets large, the API summarises the earlier steps itself and returns a
+            # compaction block, which stays in self.messages because whole response.content is appended.
+            kwargs["betas"] = [*kwargs["betas"], COMPACT_BETA]
+            kwargs["context_management"] = {"edits": [{"type": "compact_20260112"}]}
+        try:
+            return self.client.beta.messages.create(**kwargs)
+        except Exception as e:
+            if "context_management" in kwargs and "compact" in str(e).lower() and "400" in str(e) + str(
+                    getattr(e, "status_code", "")):
+                self._no_compact = True  # this model or account doesn't take it: carry on without
+                kwargs.pop("context_management")
+                kwargs["betas"] = [b for b in kwargs["betas"] if b != COMPACT_BETA]
+                return self.client.beta.messages.create(**kwargs)
+            raise
 
     def run(self, text: str, attachments: list | None = None) -> Result:
         s = self.settings

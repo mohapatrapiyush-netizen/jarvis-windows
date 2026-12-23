@@ -12,6 +12,8 @@ from .config import Settings, get_api_key
 from .desktop import Desktop
 from .chat_agent import ChatAgent
 from .local_agent import LocalAgent, LocalUnavailable
+from .memory import MemoryStore, take_markers
+from .skills import Skill, SkillStore
 
 STOP_WORDS = {"stop", "stop it", "stop that", "stop now", "stop everything", "stop all", "stop all tasks",
               "cancel", "cancel it", "cancel that", "abort", "halt", "enough"}
@@ -33,6 +35,9 @@ class Task:
     trace_total: int = 0  # lines ever added to trace (it keeps only the last 200)
     attachments: list = field(default_factory=list)  # files and pictures given with the request
     chat: bool = False  # a Chat mode message (no clicking)
+    prompt: str = ""  # what the agent is asked, when it differs from text (e.g. with a saved skill's steps)
+    skill: str = ""  # name of the saved skill this task follows
+    learned: list = field(default_factory=list)  # notes it added to memory when it finished
 
     @property
     def elapsed(self) -> int:
@@ -106,6 +111,8 @@ class TaskManager:
         self._last_agent = None
         self.claude_down_until = 0.0
         self.claude_down_reason = ""
+        self.memory = MemoryStore()
+        self.skills = SkillStore()
         self.chat = ChatAgent(settings, screen, self.desktop, pick_local=self.use_local,
                               claude_failed=self._chat_claude_failed, client_factory=client_factory)
 
@@ -150,13 +157,19 @@ class TaskManager:
         return Agent(self.settings, self.screen, client=client, **common)
 
     # ------------------------------------------------------------------ control
-    def submit(self, text: str, fresh: bool = False, attachments: list | None = None) -> Task | str:
+    def submit(self, text: str, fresh: bool = False, attachments: list | None = None,
+               skill: Skill | None = None) -> Task | str:
         text = text.strip()
         atts = list(attachments or [])
         if not text and not atts:
             return "Nothing to do."
         if self.settings.mode == "chat":
             return self._submit_chat(text, atts)
+        if skill is None:
+            try:
+                skill = self.skills.match(text)  # "check my inbox" runs the saved skill of that name
+            except OSError:
+                skill = None
         with self._lock:
             dup = next((t for t in self.running() if t.same_request(text)), None)
             if dup:
@@ -178,6 +191,9 @@ class TaskManager:
                     self.desktop.stop_all.clear()
                 agent = self._new_agent(task_id, local)
             task = Task(task_id, text, agent, local=local, attachments=atts)
+            if skill is not None:
+                task.skill = skill.name
+                task.prompt = f"{text}\n\n{skill.guide()}"
             self.tasks[task_id] = task
             # Keep the list short: forget finished tasks beyond the newest 20.
             for old in sorted(self.tasks)[:-20]:
@@ -211,9 +227,10 @@ class TaskManager:
                 task.reply = result.text
                 task.status = "stopped" if task.agent.stop.is_set() else ("done" if result.ok else "failed")
                 raise _ChatDone
+            ask = task.prompt or task.text
             try:
-                result = (task.agent.run(task.text, attachments=task.attachments) if task.attachments
-                          else task.agent.run(task.text))
+                result = (task.agent.run(ask, attachments=task.attachments) if task.attachments
+                          else task.agent.run(ask))
             except Exception as e:
                 if not (self.settings.provider == "auto" and not task.local and claude_unusable(e)):
                     raise
@@ -226,7 +243,7 @@ class TaskManager:
                 task.local = True
                 self.on_change()
                 try:
-                    result = task.agent.run(task.text)
+                    result = task.agent.run(ask)
                 except LocalUnavailable as le:
                     raise LocalUnavailable(f"Claude isn't available ({claude_why(e)}), and the local model "
                                            f"couldn't run either. {le}") from le
@@ -243,6 +260,7 @@ class TaskManager:
             traceback.print_exc()
             task.reply = friendly_error(e)
             task.status = "failed"
+        self._learn(task)
         task.ended = time.monotonic()
         task.detail = ""
         if not task.chat:
@@ -250,6 +268,22 @@ class TaskManager:
                 self._last_agent = task.agent
         self.app.task_done(task)
         self.on_change()
+
+    def _learn(self, task: Task) -> None:
+        """Take [remember: ...] notes out of the reply and keep them (if memory and learning are on)."""
+        task.reply, notes = take_markers(task.reply)
+        s = self.settings
+        if not notes or not (s.memory_on and s.learn_automatically):
+            return
+        for n in notes:
+            m = self.memory.add(n, "learned")
+            if m:
+                task.learned.append(m.text)
+
+    def last_finished(self) -> Task | None:
+        """The newest finished Act task, for "save that as a skill"."""
+        done = [t for t in self.tasks.values() if not t.chat and t.status in ("done", "failed") and t.trace]
+        return max(done, key=lambda t: t.id) if done else None
 
     def steer(self, task_id: int, text: str, attachments: list | None = None) -> bool:
         """Give a running task new guidance; it uses it at its next step. False if it isn't running any more."""

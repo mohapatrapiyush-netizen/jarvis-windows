@@ -1146,3 +1146,137 @@ def test_local_screenshots_are_small_jpegs():
     data, _w, _h = a._shot()
     img = Image.open(__import__("io").BytesIO(b64.b64decode(data)))
     assert img.format == "JPEG" and max(img.size) == 640
+
+
+# ---------------------------------------------------------------- v0.10: memory, skills, auto compaction
+def test_memory_store_add_forget_and_secrets():
+    from jarvis.memory import MemoryStore, command
+
+    m = MemoryStore()
+    assert m.add("I use Chrome for work.") and m.add("my bank PIN is 1234") is None
+    assert m.add("i use chrome for work") is None  # no duplicates
+    m.add("The printer is called HP Office")
+    assert "Chrome for work" in m.prompt() and "PIN" not in m.prompt()
+    assert [x.text for x in m.forget("chrome")] == ["I use Chrome for work"]
+    assert [x.text for x in MemoryStore().items] == ["The printer is called HP Office"]  # saved to disk
+    assert command("remember that my manager is Asha") == ("remember", "my manager is Asha")
+    assert command("remember to call mum") is None and command("open notepad") is None
+
+
+def test_learned_notes_are_taken_out_of_the_reply():
+    from jarvis.tasks import Task, TaskManager
+
+    tm = TaskManager(Settings(), FakeScreen(), app=SimpleNamespace(changed=lambda: None, task_done=lambda t: None))
+    t = Task(1, "x", agent=None, reply="Opened Outlook.\n[remember: Outlook is pinned to the taskbar]")
+    tm._learn(t)
+    assert t.reply == "Opened Outlook." and t.learned == ["Outlook is pinned to the taskbar"]
+    assert "Outlook is pinned" in tm.memory.prompt()
+    off = TaskManager(Settings(learn_automatically=False), FakeScreen(), app=None)
+    t2 = Task(2, "x", agent=None, reply="Done [remember: something else]")
+    off._learn(t2)
+    assert t2.reply == "Done" and not t2.learned
+
+
+def test_memory_goes_into_every_system_prompt():
+    from jarvis.agent import build_system
+    from jarvis.memory import MemoryStore
+
+    MemoryStore().add("The user's name for the work laptop is Yogi")
+    assert "Yogi" in build_system(Settings()) and "[remember:" in build_system(Settings())
+    assert "Yogi" not in build_system(Settings(memory_on=False))
+
+
+def test_skill_saved_from_a_task_and_reused_by_name():
+    from jarvis.skills import SkillStore, command, from_task
+    from jarvis.tasks import TaskManager
+
+    trace = [(1, "think", "Outlook is closed, open it from Start"), (2, "act", "Press win"),
+             (3, "act", 'Type "outlook"'), (4, "think", "Inbox is open"), (5, "act", "Click at (10, 10)")]
+    store = SkillStore()
+    store.save(from_task("check my inbox", "check my email please", trace))
+    sk = store.find("Check My Inbox")
+    assert sk and "1. Outlook is closed" in sk.steps and "- Press win" in sk.steps
+    assert store.match("can you check my inbox now").name == "check my inbox"
+    assert command("save that as a skill called check my inbox") == ("save", "check my inbox", "")
+    assert command("use the inbox skill") == ("use", "inbox", "")
+
+    class Rec:
+        def __init__(self):
+            self.asked = []
+            self.stop = threading.Event()
+
+        def run(self, text, attachments=None):
+            self.asked.append(text)
+            return agent_mod.Result("ok")
+
+    rec = Rec()
+    tm = TaskManager(Settings(provider="claude"), FakeScreen(),
+                     app=SimpleNamespace(changed=lambda: None, task_done=lambda t: None))
+    tm._new_agent = lambda tid, local: rec
+    task = tm.submit("check my inbox")
+    for _ in range(100):
+        if task.status != "running":
+            break
+        __import__("time").sleep(0.02)
+    assert task.skill == "check my inbox" and "These steps worked before" in rec.asked[0]
+    assert store.delete("check my inbox") and store.find("check my inbox") is None
+
+
+def test_local_agent_compacts_long_tasks():
+    from jarvis import local_agent as la
+
+    a = la.LocalAgent(Settings(), FakeScreen(), ui=RecUI(), http=object())
+    a.messages = [{"role": "user", "content": "do the long thing", "images": ["s0"]}]
+    for i in range(20):
+        call = {"id": f"c{i}", "function": {"name": "computer_use", "arguments": json_dumps(
+            {"action": "left_click", "reason": f"step {i}", "coordinate": [1, 1]})}}
+        a.messages += [{"role": "assistant", "content": "", "tool_calls": [call]},
+                       {"role": "tool", "tool_call_id": f"c{i}", "content": "OK"},
+                       {"role": "user", "content": "Here is the screen now.", "images": [f"s{i + 1}"]}]
+    assert a.compact()
+    roles = [m["role"] for m in a.messages]
+    assert roles[0] == "user" and roles[1] == "assistant" and len(a.messages) <= 9
+    head = a.messages[0]["content"]
+    assert head.startswith("do the long thing") and "step 0 -> left_click" in head and a.messages[0]["images"]
+    assert all(roles[i] != roles[i + 1] or roles[i] == "tool" for i in range(len(roles) - 1) if roles[i] != "assistant")
+    # compacting again keeps one summary, not two
+    for i in range(20, 30):
+        call = {"id": f"c{i}", "function": {"name": "computer_use", "arguments": json_dumps(
+            {"action": "type", "reason": f"step {i}", "text": "x"})}}
+        a.messages += [{"role": "assistant", "content": "", "tool_calls": [call]},
+                       {"role": "tool", "tool_call_id": f"c{i}", "content": "OK"},
+                       {"role": "user", "content": "Here is the screen now.", "images": ["s"]}]
+    assert a.compact()
+    assert a.messages[0]["content"].count("Summary of the earlier steps") == 1
+
+
+def json_dumps(x):
+    import json
+
+    return json.dumps(x)
+
+
+def test_chat_compacts_older_turns(monkeypatch):
+    from jarvis import chat_agent as ca
+
+    monkeypatch.setitem(ca.COMPACT_CHARS, "local", 100)
+    chat = ca.ChatAgent(Settings(), FakeScreen(), None, pick_local=lambda: True, claude_failed=lambda e: None)
+    chat.last_local = True
+    for i in range(12):
+        chat.turns += [ca.Turn("user", f"question {i} " + "x" * 20), ca.Turn("assistant", f"answer {i}")]
+    monkeypatch.setattr(chat, "_summarise_local", lambda convo: "User asked twelve questions about x.")
+    started = []
+    monkeypatch.setattr(ca.threading, "Thread", lambda target, args, **k: SimpleNamespace(
+        start=lambda: (started.append(1), target(*args))))
+    chat.compact_later()
+    assert started and chat.summary == "User asked twelve questions about x."
+    assert chat.live_turns()[0].role == "user" and len(chat.live_turns()) <= ca.KEEP_TURNS
+    assert "twelve questions" in chat.system()
+
+
+def test_claude_requests_ask_for_compaction():
+    client = ScriptClient([SimpleNamespace(stop_reason="end_turn", content=[{"type": "text", "text": "hi"}])])
+    a = Agent(Settings(), FakeScreen(), ui=RecUI(), client=client)
+    a.run("hello")
+    req = client.requests[0]
+    assert "compact-2026-01-12" in req["betas"] and req["context_management"]["edits"][0]["type"] == "compact_20260112"

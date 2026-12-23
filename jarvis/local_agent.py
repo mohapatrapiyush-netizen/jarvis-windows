@@ -15,13 +15,17 @@ import threading
 import time
 from typing import Any
 
-from .agent import MUTATING, POINT_ALLOWED, Executor, NullUI, Result, Stopped, describe, emit
+from .agent import MUTATING, POINT_ALLOWED, Executor, NullUI, Result, Stopped, describe, emit, memory_block
 from .config import Settings
 from .desktop import Desktop
 
 LOCAL_LONG_EDGE = 768  # default; smaller screenshots mean fewer image tokens, which is most of a local step
 LOCAL_EDGES = (640, 768, 1024, 1280)
 _WARNED_CROWDED = False
+COMPACT_AT = 30  # messages in a local conversation before the earlier steps are summarised
+KEEP_RECENT = 8
+COMPACT_LINES = 30
+SUMMARY_HEAD = "Summary of the earlier steps of this task"
 
 SYSTEM = """You are Jarvis, a voice assistant that operates the user's Windows 11 PC. Every user message has a \
 screenshot of their screen. This is their real computer.
@@ -362,12 +366,64 @@ class LocalAgent:
     def new_conversation(self) -> None:
         self.messages = []
 
+    def compact(self) -> bool:
+        """Auto compaction for the small local model: once the conversation is long, replace the middle with a
+        short summary of what was done (from the reasons and actions already in it, so no extra model call),
+        keeping the original request and the newest steps. Returns True if it compacted."""
+        if not getattr(self.settings, "auto_compact", True) or len(self.messages) <= COMPACT_AT:
+            return False
+        cut = next((i for i in range(len(self.messages) - KEEP_RECENT, len(self.messages))
+                    if self.messages[i]["role"] == "user"), None)
+        if cut is None or cut <= 1:
+            return False
+        first, middle, recent = self.messages[0], self.messages[1:cut], self.messages[cut:]
+        lines: list[str] = []
+        for m in middle:
+            if m["role"] == "assistant":
+                for c in m.get("tool_calls") or []:
+                    fn = c.get("function", {}) if isinstance(c, dict) else {}
+                    args = fn.get("arguments", {})
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = {}
+                    if isinstance(args, dict):
+                        what = args.get("action", "?")
+                        detail = args.get("text") or " ".join(args.get("keys") or []) or ""
+                        reason = args.get("reason", "")
+                        lines.append(f"- {reason} -> {what}{' ' + str(detail)[:40] if detail else ''}".strip())
+                text = (m.get("content") or "").strip()
+                if text and not m.get("tool_calls"):
+                    lines.append(f"- You said: {text[:160]}")
+            elif m["role"] == "tool" and str(m.get("content", "")).startswith(("Error", "Not done")):
+                lines.append(f"  ({str(m['content'])[:120]})")
+        summary = {"role": "user", "content": SUMMARY_HEAD + " (older screenshots removed):\n"
+                   + "\n".join(lines[-COMPACT_LINES:])}
+        head = {k: v for k, v in first.items() if k != "images"}  # keep the request and attached pictures
+        request, _sep, earlier = (head.get("content") or "").partition("\n\n" + SUMMARY_HEAD)
+        if earlier:  # compacted before: keep those lines too, ahead of the new ones
+            lines = [ln for ln in earlier.split("\n")[1:] if ln.strip()] + lines
+            summary["content"] = SUMMARY_HEAD + " (older screenshots removed):\n" + "\n".join(lines[-COMPACT_LINES:])
+        # Roles must alternate: request, summary (as one user turn), then the newest steps.
+        head["content"] = request + "\n\n" + summary["content"]
+        self.messages = [head, *recent]
+        if self.messages[1]["role"] == "user":  # two user turns in a row: merge them
+            nxt = self.messages.pop(1)
+            head["content"] += "\n\n" + (nxt.get("content") or "")
+            if nxt.get("images"):
+                head["images"] = nxt["images"]
+        return True
+
     # -- model calls
     def chat(self) -> dict:
         s = self.settings
         system = SYSTEM + ("\n\n" + POINT_NOTE if s.mode == "point" else "")
         if s.user_name.strip():
             system += f"\n\nThe user's name is {s.user_name.strip()[:40]}."
+        mem = memory_block(s)
+        if mem:
+            system += "\n\n" + mem
         backend, url, model = s.local_target()
         if self._http is None:
             self._http = Http()
@@ -456,8 +512,9 @@ class LocalAgent:
         if not self.parallel():
             self.desktop.stop_all.clear()
         self.executor.expected_cursor = None
-        if time.monotonic() - self.last_activity > s.follow_up_seconds or len(self.messages) > 40:
+        if time.monotonic() - self.last_activity > s.follow_up_seconds:
             self.new_conversation()
+        self.compact()
         self.ui.status("Looking at your screen...")
         with self.desktop.lock:
             img, shot_w, shot_h = self._shot()
@@ -480,6 +537,8 @@ class LocalAgent:
             for turn in range(1, s.max_turns + 1):
                 if self.executor.stopped():
                     raise Stopped("Stopped.")
+                if self.compact():
+                    emit(self.ui, "think", "This is a long task, so I summarised the earlier steps to keep going.")
                 self.ui.status("Thinking…" if turn == 1 else f"Step {turn} · checking the screen…")
                 note = self.take_steer()
                 files = self.take_steer_files()

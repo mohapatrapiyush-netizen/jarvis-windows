@@ -6,7 +6,8 @@ from jarvis import desktop, inputs
 
 
 @pytest.fixture(autouse=True)
-def _no_real_desktop(monkeypatch):
+def _no_real_desktop(monkeypatch, tmp_path):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))  # never read or write the real memory, skills, chats
     pos = [0, 0]
     monkeypatch.setattr(inputs, "move_to", lambda x, y: pos.__setitem__(slice(None), [int(x), int(y)]))
     monkeypatch.setattr(inputs, "cursor_pos", lambda: tuple(pos))

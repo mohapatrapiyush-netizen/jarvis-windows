@@ -85,6 +85,9 @@ class Settings:
     panel_size: list = field(default_factory=list)  # [width, height] of the expanded panel, in pixels
     show_reasoning: bool = True  # write what Jarvis is thinking and doing into the panel as it works
     local_screenshot: int = 768  # long edge of screenshots for the local model: smaller is faster
+    memory_on: bool = True  # remember facts and preferences between tasks and chats (memory.json)
+    learn_automatically: bool = True  # let Jarvis add notes it picks up while working
+    auto_compact: bool = True  # summarise earlier parts of long tasks and chats instead of dropping them
     share_mouse: bool = True  # borrow the pointer for an instant per click instead of taking it over
     # System
     hotkey: str = "ctrl+space"

@@ -140,6 +140,7 @@ sequenceDiagram
 | `jarvis/chat_agent.py` | Chat mode: a conversation with no PC actions. Streams from Claude (`beta.messages.stream`) or the local model, falls back to local like tasks do, and saves each chat to `%APPDATA%\Jarvis\chats` |
 | `jarvis/attachments.py` | Turns files, pasted pictures and screenshots into `Attachment`s: Claude image/document blocks, or text plus pictures for local models |
 | `jarvis/richtext.py` | A small Markdown reader for the panel (headings, lists, bold, italics, code, links) and plain text for speech |
+| `jarvis/memory.py`, `jarvis/skills.py`, `jarvis/memory_ui.py` | Memory notes and `[remember: …]` markers, saved skills, and the 🧠 window to edit both |
 | `jarvis/agent.py` | System prompt, personality, and the Claude agent loop. `Executor` turns tool calls into actions |
 | `jarvis/local_agent.py` | The same agent loop on a local vision model in LM Studio or Ollama |
 | `jarvis/desktop.py` | `Desktop`: one shared lock so parallel tasks take turns with the mouse and keyboard. It also detects when you take over the mouse, and refuses actions planned on a stale screen. `window_at` and `bring_to_front` for sharing the keyboard |
@@ -266,6 +267,36 @@ On the PC, a 768 px screenshot was 1,163 prompt tokens against 1,443 at 1024. Th
 to 5 calls per reply when they don't depend on seeing the screen, and keeps `reason` under 15 words. At the start
 of a task Jarvis asks LM Studio which models are loaded and warns once if others share the graphics memory.
 
+## Memory
+
+`memory.MemoryStore` keeps up to 60 short notes in `%APPDATA%\Jarvis\memory.json`. `agent.memory_block()` puts
+them (newest first, up to 3,000 characters), the list of skills and the `REMEMBER_RULE` into every system prompt:
+Claude and local, Act and Chat. The rule asks the model to end a reply with `[remember: …]` when it learns
+something lasting. `TaskManager._learn` takes those markers out of the reply and stores them as "learned" notes,
+which the panel shows as "🧠 Remembered: …". Notes that look like passwords, PINs, codes or card numbers are
+refused. "remember that …", "forget …" and "what do you remember?" are handled locally by
+`JarvisApp.memory_command`, without a model call. The 🧠 window (`memory_ui.py`) edits the notes as one per line
+and holds the switches `memory_on`, `learn_automatically` and `auto_compact`.
+
+## Skills
+
+A skill is a Markdown file in `%APPDATA%\Jarvis\skills`: a name, "Use it to: …", and steps. "save that as a skill
+called X" turns the newest finished Act task's trace into numbered steps (`skills.from_task`). When a request
+contains a skill's whole name (`SkillStore.match`), or says "use the X skill", the task's prompt gets the steps
+as a guide (`Skill.guide`), and its card shows 📘. The model also sees the list of skill names.
+
+## Auto compaction
+
+- Claude, Act mode: requests use the `compact-2026-01-12` beta with `context_management` `compact_20260112`.
+  The whole `response.content`, compaction blocks included, is kept in `messages`. If the API refuses the beta,
+  Jarvis retries once without it and doesn't ask again.
+- Local model, Act mode: past 30 messages, `LocalAgent.compact` keeps the request, folds the middle into "Summary
+  of the earlier steps" built from each call's reason and action (no extra model call), and keeps the newest 8
+  messages starting at a user turn, so roles still alternate and tool results still follow their calls.
+- Chat: after a reply, if the turns before the newest 8 are longer than 12,000 characters (local) or 80,000
+  (Claude), a background call summarises them into `ChatAgent.summary`, which goes into the system prompt. Only
+  the newer turns are sent word for word. The summary is saved with the chat.
+
 ## Repeating tasks
 
 - `repeat.parse()` turns a request into (task, seconds between runs, number of runs). "every N minutes/hours/seconds"
@@ -298,6 +329,7 @@ of a task Jarvis asks LM Studio which models are loaded and warns once if others
 | Jarvis's spoken replies | Microsoft's speech service when a natural voice is used. Nothing is sent with the Windows voice |
 | API key | Windows Credential Manager, service `Jarvis-Anthropic` |
 | Settings | `%APPDATA%\Jarvis\config.json` |
+| Memory and skills | `%APPDATA%\Jarvis\memory.json` and `%APPDATA%\Jarvis\skills\*.md`, on the PC only. Notes go to the model in the system prompt |
 | Log | `%APPDATA%\Jarvis\jarvis.log` |
 | Speech model | Hugging Face cache (see above) |
 
