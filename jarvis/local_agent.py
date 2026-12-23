@@ -109,6 +109,18 @@ class LocalUnavailable(RuntimeError):
     pass
 
 
+class LocalStuck(RuntimeError):
+    """The server answered (or is still working) but the model gave no usable step: too slow, or looping."""
+
+
+STEP_TIMEOUT = 180  # seconds to wait for one step's reply before calling the model stuck
+STEP_MAX_TOKENS = 1500  # a looping model is cut off here (about 100 s on a CPU, a few seconds on the GPU)
+
+
+def is_timeout(e: BaseException) -> bool:
+    return isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+
+
 def png_b64(img) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -427,44 +439,71 @@ class LocalAgent:
         backend, url, model = s.local_target()
         if self._http is None:
             self._http = Http()
-        if backend == "lmstudio":
-            return self._chat_openai(system, url, model)
+        for attempt in (1, 2):
+            try:
+                if backend == "lmstudio":
+                    return self._chat_openai(system, url, model, retry=attempt > 1)
+                return self._chat_ollama(system, url, model, retry=attempt > 1)
+            except LocalStuck as e:
+                if attempt == 2:
+                    raise LocalUnavailable(
+                        f"The local model {model} got stuck: {e} twice in a row. LM Studio's server is fine. "
+                        "A smaller non-thinking model (like qwen/qwen3-vl-4b) with GPU offload at max avoids this."
+                    ) from e
+                emit(self.ui, "error", f"The local model {e}, so I'm trying that step again.")
+        raise AssertionError("unreachable")
+
+    def _chat_ollama(self, system: str, url: str, model: str, retry: bool = False) -> dict:
         body = {
             "model": model,
             "messages": [{"role": "system", "content": system}, *[to_ollama(m) for m in self.messages]],
             "tools": [TOOL],
             "stream": False,
             "keep_alive": "15m",
-            "options": {"num_ctx": 8192, "temperature": 0.2},
+            "options": {"num_ctx": 8192, "temperature": 0.6 if retry else 0.2, "num_predict": STEP_MAX_TOKENS,
+                        "repeat_penalty": 1.15 if retry else 1.05},
         }
         try:
-            r = self._http.post(url.rstrip("/") + "/api/chat", json=body, timeout=300)
+            r = self._http.post(url.rstrip("/") + "/api/chat", json=body, timeout=STEP_TIMEOUT)
         except Exception as e:
+            if is_timeout(e):
+                raise LocalStuck(f"took more than {STEP_TIMEOUT // 60} minutes to answer") from e
             raise LocalUnavailable("Couldn't reach Ollama. Start the Ollama app, then try again.") from e
         if r.status_code == 404:
             raise LocalUnavailable(f"The local model {model} isn't installed. Run: ollama pull {model}")
         if r.status_code >= 400:
             raise LocalUnavailable(f"Ollama error: {r.text[:200]}")
-        return r.json().get("message", {})
+        data = r.json()
+        msg = data.get("message", {})
+        if data.get("done_reason") == "length" and not msg.get("tool_calls"):
+            raise LocalStuck(f"wrote {STEP_MAX_TOKENS} tokens without choosing an action (it was probably looping)")
+        return msg
 
-    def _chat_openai(self, system: str, url: str, model: str) -> dict:
+    def _chat_openai(self, system: str, url: str, model: str, retry: bool = False) -> dict:
         """LM Studio (or any OpenAI-compatible server): /v1/chat/completions."""
         body = {
             "model": model,
             "messages": [{"role": "system", "content": system}, *[to_openai(m) for m in self.messages]],
             "tools": [TOOL],
-            "temperature": 0.2,
+            "temperature": 0.6 if retry else 0.2,
+            "max_tokens": STEP_MAX_TOKENS,
+            "frequency_penalty": 0.5 if retry else 0.0,
             "stream": False,
         }
         try:
-            r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=300)
+            r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=STEP_TIMEOUT)
         except Exception as e:
+            if is_timeout(e):
+                raise LocalStuck(f"took more than {STEP_TIMEOUT // 60} minutes to answer") from e
             raise LocalUnavailable("Couldn't reach LM Studio. Open LM Studio and start its server "
                                    "(Developer > Start server, or run: lms server start).") from e
         if r.status_code >= 400:
             raise LocalUnavailable(f"LM Studio error: {r.text[:200]}. Is the model {model} downloaded?")
-        choices = r.json().get("choices") or [{}]
-        return choices[0].get("message") or {}
+        choice = (r.json().get("choices") or [{}])[0]
+        msg = choice.get("message") or {}
+        if choice.get("finish_reason") == "length" and not msg.get("tool_calls"):
+            raise LocalStuck(f"wrote {STEP_MAX_TOKENS} tokens without choosing an action (it was probably looping)")
+        return msg
 
     def _shot(self) -> tuple[str, int, int]:
         img = self.screen.grab()

@@ -1293,3 +1293,58 @@ def test_long_prompt_is_one_request_and_dashes_split():
     assert parse_request("every 10 minutes check my inbox\nand reply to Asha") == (
         "check my inbox\nand reply to Asha", 600, None)
     assert parse_request("repeat 5 times: refresh the page") == ("refresh the page", 0, 5)
+
+
+def test_stuck_local_model_is_retried_then_reported_honestly(no_real_input):
+    import urllib.error
+
+    import pytest
+
+    from jarvis.local_agent import STEP_MAX_TOKENS, STEP_TIMEOUT, LocalAgent, LocalUnavailable
+
+    class Server:
+        def __init__(self, script):
+            self.script, self.bodies = list(script), []
+
+        def post(self, url, json=None, timeout=None):
+            self.bodies.append((json, timeout))
+            what = self.script.pop(0)
+            if what == "timeout":
+                raise urllib.error.URLError(TimeoutError("timed out"))
+            if what == "refused":
+                raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
+            if what == "loop":
+                choice = {"message": {"content": "", "reasoning_content": "vault " * 50}, "finish_reason": "length"}
+            else:
+                choice = {"message": {"content": what}, "finish_reason": "stop"}
+            return SimpleNamespace(status_code=200, text="", json=lambda: {"choices": [choice]})
+
+    class NoteUI(RecUI):
+        events: list
+
+        def note(self, kind, text):
+            self.events.append((kind, text))
+
+    def agent(script):
+        ui = NoteUI()
+        ui.events = []
+        a = LocalAgent(Settings(local_backend="lmstudio"), FakeScreen(), ui=ui, http=Server(script))
+        a.messages = [{"role": "user", "content": "go"}]
+        return a, ui
+
+    a, ui = agent(["loop", "All done."])  # a looping step is cut off, retried once, and the retry works
+    assert a.chat()["content"] == "All done."
+    (first, t1), (second, _t2) = a._http.bodies
+    assert first["max_tokens"] == STEP_MAX_TOKENS and t1 == STEP_TIMEOUT and first["temperature"] == 0.2
+    assert second["temperature"] > first["temperature"] and second["frequency_penalty"] > 0
+    assert any("trying that step again" in str(e) for e in ui.events)
+
+    a, _ = agent(["timeout", "timeout"])  # slow twice: says stuck, not "couldn't reach"
+    with pytest.raises(LocalUnavailable) as e:
+        a.chat()
+    assert "got stuck" in str(e.value) and "Couldn't reach" not in str(e.value)
+
+    a, _ = agent(["refused"])  # a stopped server is still reported as one, without a retry
+    with pytest.raises(LocalUnavailable) as e:
+        a.chat()
+    assert "Couldn't reach LM Studio" in str(e.value) and len(a._http.bodies) == 1

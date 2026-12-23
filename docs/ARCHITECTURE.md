@@ -92,6 +92,11 @@ sequenceDiagram
 
 ### Local model details (`local_agent.py`)
 
+- Each step sends a token cap (`STEP_MAX_TOKENS` 1500: `max_tokens` on LM Studio, `num_predict` on Ollama) and
+  waits at most `STEP_TIMEOUT` 180 s. A timeout, or a reply cut off at the cap with no tool call, is `LocalStuck`:
+  the step is retried once with a higher temperature and a repetition penalty, and a second failure says the
+  model got stuck. Only connection errors say the server can't be reached.
+
 - `LocalAgent` has the same shape as `Agent`, so the task manager runs either one. It reuses the same `Executor`,
   mouse and keyboard code, safety modes and turn-taking.
 - It talks to either **LM Studio** (OpenAI-compatible `POST /v1/chat/completions`, images as `image_url` data
