@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from .agent import MUTATING, POINT_ALLOWED, Executor, NullUI, Result, Stopped, describe, emit, memory_block
-from .config import Settings
+from .config import LOCAL_BACKENDS, OPENAI_BACKENDS, Settings
 from .desktop import Desktop
 
 LOCAL_LONG_EDGE = 768  # default; smaller screenshots mean fewer image tokens, which is most of a local step
@@ -110,6 +110,58 @@ def sounds_unfinished(text: str) -> bool:
 
 class LocalUnavailable(RuntimeError):
     pass
+
+
+def backend_name(backend: str) -> str:
+    return LOCAL_BACKENDS.get(backend, backend)
+
+
+def unreachable(backend: str) -> str:
+    if backend == "fastflowlm":
+        return ("Couldn't reach FastFlowLM, and starting it didn't work. Run `flm serve qwen3vl-it:4b` in a "
+                "terminal (install FastFlowLM from github.com/ROCm/FastFlowLM first), then try again.")
+    if backend == "lmstudio":
+        return ("Couldn't reach LM Studio. Open LM Studio and start its server "
+                "(Developer > Start server, or run: lms server start).")
+    return "Couldn't reach Ollama. Start the Ollama app, then try again."
+
+
+FLM_EXE = r"C:\Program Files\flm\flm.exe"
+_flm_lock = threading.Lock()
+
+
+def start_fastflowlm(url: str, model: str, wait: float = 45.0) -> bool:
+    """FastFlowLM has no app that keeps its server running: start `flm serve <model>` in the background and wait
+    for it to answer. True once it does. Only for the default local address."""
+    import os
+    import shutil
+    import subprocess
+
+    if "127.0.0.1" not in url and "localhost" not in url:
+        return False
+    exe = shutil.which("flm") or (FLM_EXE if os.path.exists(FLM_EXE) else None)
+    if not exe:
+        return False
+    with _flm_lock:
+        http = Http()
+        try:
+            if http.get(url.rstrip("/") + "/v1/models", timeout=2).status_code < 500:
+                return True  # another task started it meanwhile
+        except Exception:
+            pass
+        port = url.rstrip("/").rsplit(":", 1)[-1]
+        args = [exe, "serve", model] + (["--port", port] if port.isdigit() and port != "52625" else [])
+        subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            time.sleep(1.0)
+            try:
+                if http.get(url.rstrip("/") + "/v1/models", timeout=2).status_code < 500:
+                    return True
+            except Exception:
+                continue
+    return False
 
 
 SAME_ACTION_WARN = 3  # the third identical step in a row gets a "do something different" note
@@ -216,6 +268,17 @@ def list_local_models(backend: str, base_url: str, timeout: float = 3.0, http=No
     http = http or Http()
     base = base_url.rstrip("/")
     found: list[dict] = []
+    if backend == "fastflowlm":
+        r = http.get(base + "/v1/models", timeout=timeout)
+        if r.status_code >= 400:
+            raise RuntimeError(r.text[:200])
+        for m in r.json().get("data", []):
+            caps = m.get("capabilities") or []
+            if m.get("installed") and "completion" in caps:
+                found.append({"id": m.get("id", ""), "vision": "vision" in caps, "loaded": None,
+                              "tools": "tools" in caps})
+        found.sort(key=lambda m: (not (m["vision"] and m["tools"]), m["id"]))
+        return found
     if backend == "lmstudio":
         r = http.get(base + "/api/v0/models", timeout=timeout)
         if r.status_code < 400:
@@ -465,13 +528,13 @@ class LocalAgent:
             self._http = Http()
         for attempt in (1, 2):
             try:
-                if backend == "lmstudio":
+                if backend in OPENAI_BACKENDS:
                     return self._chat_openai(system, url, model, retry=attempt > 1)
                 return self._chat_ollama(system, url, model, retry=attempt > 1)
             except LocalStuck as e:
                 if attempt == 2:
                     raise LocalUnavailable(
-                        f"The local model {model} got stuck: {e} twice in a row. LM Studio's server is fine. "
+                        f"The local model {model} got stuck: {e} twice in a row. The local server itself is fine. "
                         "A smaller non-thinking model (like qwen/qwen3-vl-4b) with GPU offload at max avoids this."
                     ) from e
                 emit(self.ui, "error", f"The local model {e}, so I'm trying that step again.")
@@ -526,10 +589,12 @@ class LocalAgent:
         except Exception as e:
             if is_timeout(e):
                 raise LocalStuck(f"took more than {STEP_TIMEOUT // 60} minutes to answer") from e
-            raise LocalUnavailable("Couldn't reach LM Studio. Open LM Studio and start its server "
-                                   "(Developer > Start server, or run: lms server start).") from e
+            if self.settings.local_backend == "fastflowlm" and start_fastflowlm(url, model):
+                return self._chat_openai(system, url, model, retry=retry)  # it wasn't running: started it
+            raise LocalUnavailable(unreachable(self.settings.local_backend)) from e
         if r.status_code >= 400:
-            raise LocalUnavailable(f"LM Studio error: {r.text[:200]}. Is the model {model} downloaded?")
+            raise LocalUnavailable(f"{backend_name(self.settings.local_backend)} error: {r.text[:200]}. "
+                                   f"Is the model {model} downloaded?")
         self._force_tool = False
         choice = (r.json().get("choices") or [{}])[0]
         msg = choice.get("message") or {}

@@ -17,7 +17,7 @@ from typing import Any, Callable
 from .agent import PERSONALITIES, NullUI, Result, emit, field as bfield, memory_block
 from .attachments import Attachment, describe
 from .memory import take_markers
-from .config import FAST_MODE_MODELS, Settings, app_dir
+from .config import FAST_MODE_MODELS, LOCAL_BACKENDS, OPENAI_BACKENDS, Settings, app_dir
 
 CHAT_SYSTEM = """You are Jarvis, a helpful assistant on the user's Windows PC, in Chat mode: you talk with the \
 user, and you do not operate their computer in this mode. If they want something done on screen (opening apps, \
@@ -182,7 +182,7 @@ class ChatAgent:
         backend, url, model = self.settings.local_target()
         http = self._http or Http()
         msgs = [{"role": "system", "content": SUMMARY_PROMPT}, {"role": "user", "content": convo[-24_000:]}]
-        if backend == "lmstudio":
+        if backend in OPENAI_BACKENDS:
             r = http.post(url.rstrip("/") + "/v1/chat/completions", timeout=300,
                           json={"model": model, "messages": msgs, "temperature": 0.2, "stream": False})
             return ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -310,8 +310,12 @@ class ChatAgent:
         system = self.system()
         msgs = self.local_messages()
         self.ui.status("Thinking (local model)…")
+        if backend == "fastflowlm":
+            from .local_agent import start_fastflowlm
+
+            start_fastflowlm(url, model)  # returns at once when it's already running
         parts: list[str] = []
-        if backend == "lmstudio":
+        if backend in OPENAI_BACKENDS:
             body = {"model": model, "stream": True, "temperature": 0.4,
                     "messages": [{"role": "system", "content": system}, *[to_openai(m) for m in msgs]]}
             endpoint = url.rstrip("/") + "/v1/chat/completions"
@@ -333,7 +337,7 @@ class ChatAgent:
         except LocalUnavailable:
             raise
         except Exception as e:
-            where = "LM Studio" if backend == "lmstudio" else "Ollama"
+            where = LOCAL_BACKENDS.get(backend, backend)
             raise LocalUnavailable(f"Couldn't get an answer from {where} ({e}). Is it running, with {model} "
                                    "downloaded?") from e
         return "".join(parts).strip() or "…"
@@ -371,7 +375,7 @@ def _piece(line: str, backend: str) -> str:
     line = line.strip()
     if not line:
         return ""
-    if backend == "lmstudio":
+    if backend in OPENAI_BACKENDS:
         if not line.startswith("data:"):
             return ""
         payload = line[5:].strip()

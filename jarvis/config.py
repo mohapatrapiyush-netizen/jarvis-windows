@@ -22,7 +22,8 @@ MODELS = {
 }
 FAST_MODE_MODELS = {"claude-opus-5-5", "claude-fable-5-2"}
 PERSONALITIES = ("butler", "friendly", "concise")
-LOCAL_BACKENDS = {"ollama": "Ollama", "lmstudio": "LM Studio"}
+LOCAL_BACKENDS = {"ollama": "Ollama", "lmstudio": "LM Studio", "fastflowlm": "FastFlowLM (NPU)"}
+OPENAI_BACKENDS = ("lmstudio", "fastflowlm")  # these speak /v1/chat/completions
 PROVIDERS = {
     "auto": "Claude, or the local model if Claude can't be used",
     "claude": "Claude only",
@@ -55,11 +56,13 @@ class Settings:
     # Which brain: auto (Claude, or the local model when Claude can't be used, e.g. out of credits),
     # claude (Claude only) or local (the local model only; free, offline, weaker at clicking).
     provider: str = "auto"
-    local_backend: str = "ollama"  # ollama or lmstudio
+    local_backend: str = "ollama"  # ollama, lmstudio or fastflowlm
     local_url: str = "http://127.0.0.1:11434"  # Ollama
     local_model: str = "qwen3-vl:4b-instruct"
     lmstudio_url: str = "http://127.0.0.1:1234"
     lmstudio_model: str = "qwen/qwen3-vl-4b"
+    fastflowlm_url: str = "http://127.0.0.1:52625"  # FastFlowLM runs models on the Ryzen AI NPU
+    fastflowlm_model: str = "qwen3vl-it:4b"
     # Personal
     user_name: str = ""
     personality: str = "butler"
@@ -131,6 +134,8 @@ class Settings:
             self.local_backend = "ollama"
         self.lmstudio_url = (self.lmstudio_url or "http://127.0.0.1:1234").strip()
         self.lmstudio_model = (self.lmstudio_model or "qwen/qwen3-vl-4b").strip()
+        self.fastflowlm_url = (self.fastflowlm_url or "http://127.0.0.1:52625").strip()
+        self.fastflowlm_model = (self.fastflowlm_model or "qwen3vl-it:4b").strip()
         if self.tts_engine not in ("natural", "windows"):
             self.tts_engine = "natural"
         self.screenshot_long_edge = max(640, min(int(self.screenshot_long_edge), 1920))
@@ -155,6 +160,8 @@ class Settings:
         """(backend, address, model) of the local model in use."""
         if self.local_backend == "lmstudio":
             return "lmstudio", self.lmstudio_url, self.lmstudio_model
+        if self.local_backend == "fastflowlm":
+            return "fastflowlm", self.fastflowlm_url, self.fastflowlm_model
         return "ollama", self.local_url, self.local_model
 
     def save(self, path: Path | None = None) -> None:

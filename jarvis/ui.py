@@ -10,7 +10,7 @@ import tkinter as tk
 from . import APP_NAME
 from .avatar import Avatar, Bubble
 from .repeat import Repeater, is_stop_command, parse_request, split_requests
-from .config import MODELS, Settings, get_api_key
+from .config import LOCAL_BACKENDS, MODELS, Settings, get_api_key
 from .desktop import Desktop, bring_to_front, foreground_window
 from .hotkeys import EscWatcher, HotkeyThread
 from .screen import Screen, exclude_from_capture
@@ -645,7 +645,7 @@ class Panel:
                               command=lambda x=mid: self.app.set_model(x))
         m.add_separator()
         backend, _url, local_model = s.local_target()
-        where = "LM Studio" if backend == "lmstudio" else "Ollama"
+        where = LOCAL_BACKENDS.get(backend, backend)
         models = [x for x in self.app.local_models if x.get("vision") is not False] or [{"id": local_model}]
         cur_local = f"local:{local_model}" if s.provider == "local" else current
         var = tk.StringVar(value=cur_local)
@@ -1774,6 +1774,8 @@ class JarvisApp:
         s = self.settings
         if s.local_backend == "lmstudio":
             s.lmstudio_model = model_id
+        elif s.local_backend == "fastflowlm":
+            s.fastflowlm_model = model_id
         else:
             s.local_model = model_id
         self.set_model("local")

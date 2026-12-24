@@ -92,6 +92,12 @@ sequenceDiagram
 
 ### Local model details (`local_agent.py`)
 
+- Backends: Ollama (`/api/chat`), LM Studio and FastFlowLM (both `/v1/chat/completions`, `OPENAI_BACKENDS`).
+  FastFlowLM runs on the Ryzen AI NPU at `127.0.0.1:52625`; its `/v1/models` lists capabilities (`vision`, `tools`),
+  and `start_fastflowlm` launches `flm serve <model>` hidden when the server isn't answering. Measured Dec 24 on a
+  Ryzen AI 9 365, Qwen3-VL-4B on 6 synthetic quiz screens: GPU (LM Studio, Vulkan) 6/6 right, about 4.7 s a step;
+  NPU (FastFlowLM `qwen3vl-it:4b`) 6/6 right, about 7.8 s a step with the GPU idle.
+
 - Stuck in a loop: `call_signature` compares each step's actions (ignoring the reason). The third identical step
   in a row adds "do something different" (Submit/Next/scroll/Enter) to the next screen message, and the sixth ends
   the task with a message. Local Act tasks get no `[remember: …]` rule and learn nothing: a 4B model saved screen

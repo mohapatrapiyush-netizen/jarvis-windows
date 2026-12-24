@@ -1421,3 +1421,39 @@ def test_replay_of_the_quiz_loop_from_his_log(no_real_input):
     assert forced, "a 'not finished, I need to click Next' reply must lead to a forced tool call"
     assert r.actions >= 5 and r.text == "All sections are done."
     assert "call the tool" in str(forced[0]["messages"][-1]["content"])
+
+
+def test_fastflowlm_backend_uses_openai_api_and_lists_npu_models(no_real_input):
+    import copy
+
+    from jarvis.local_agent import LocalAgent, list_local_models
+
+    s = Settings(local_backend="fastflowlm")
+    s.validate()
+    assert s.local_target() == ("fastflowlm", "http://127.0.0.1:52625", "qwen3vl-it:4b")
+
+    class Flm:
+        def __init__(self):
+            self.urls, self.bodies = [], []
+
+        def get(self, url, timeout=0):
+            return SimpleNamespace(status_code=200, json=lambda: {"data": [
+                {"id": "qwen3vl-it:4b", "installed": True, "capabilities": ["completion", "tools", "vision"]},
+                {"id": "qwen3vl-flash:4b", "installed": True, "capabilities": ["completion", "vision"]},
+                {"id": "gemma3:4b", "installed": False, "capabilities": ["completion", "vision"]},
+                {"id": "embed-gemma:300m", "installed": True, "capabilities": ["embedding"]}]})
+
+        def post(self, url, json=None, timeout=None):
+            self.urls.append(url)
+            self.bodies.append(copy.deepcopy(json))
+            return SimpleNamespace(status_code=200, text="", json=lambda: {
+                "choices": [{"message": {"content": "Done."}, "finish_reason": "stop"}]})
+
+    found = list_local_models("fastflowlm", "http://x", http=Flm())
+    assert [m["id"] for m in found] == ["qwen3vl-it:4b", "qwen3vl-flash:4b"] and found[0]["tools"]
+    http = Flm()
+    a = LocalAgent(s, FakeScreen(), ui=RecUI(), http=http)
+    a.messages = [{"role": "user", "content": "hi"}]
+    assert a.chat()["content"] == "Done."
+    assert http.urls[0] == "http://127.0.0.1:52625/v1/chat/completions"
+    assert http.bodies[0]["model"] == "qwen3vl-it:4b"

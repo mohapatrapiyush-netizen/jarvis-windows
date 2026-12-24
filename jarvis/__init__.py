@@ -1,3 +1,3 @@
 """Jarvis: a voice and screen agent for Windows. Talk, it clicks."""
-__version__ = "0.10.4"
+__version__ = "0.11.0"
 APP_NAME = "Jarvis"

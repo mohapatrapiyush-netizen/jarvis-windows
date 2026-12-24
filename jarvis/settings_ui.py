@@ -165,6 +165,12 @@ class SettingsWindow:
                                  hint="The models you've downloaded in LM Studio. Pick one that sees the screen. "
                                       "LM Studio loads it on first use. Its server must be running.")
         self._entry(ai, "LM Studio address", "lmstudio_url", s.lmstudio_url)
+        self._local_model_picker(ai, "FastFlowLM (NPU) model", "fastflowlm_model", s.fastflowlm_model, "fastflowlm",
+                                 "fastflowlm_url",
+                                 hint="Runs on the Ryzen AI NPU, so your graphics stay free. Needs FastFlowLM "
+                                      "(github.com/ROCm/FastFlowLM) and a model with vision and tools, like "
+                                      "qwen3vl-it:4b ('flm pull qwen3vl-it:4b'). Jarvis starts its server for you.")
+        self._entry(ai, "FastFlowLM address", "fastflowlm_url", s.fastflowlm_url)
         self._local_model_picker(ai, "Ollama model", "local_model", s.local_model, "ollama", "local_url",
                                  hint="The models you've pulled in Ollama ('ollama pull <name>').")
         self._entry(ai, "Ollama address", "local_url", s.local_url)
@@ -370,10 +376,16 @@ class SettingsWindow:
 
         def work():
             try:
+                if backend == "fastflowlm" and self.app.settings.local_backend == "fastflowlm":
+                    from .local_agent import start_fastflowlm
+
+                    start_fastflowlm(url, self.app.settings.fastflowlm_model)
                 models, err = list_local_models(backend, url, timeout=3.0), None
             except Exception:
                 models, err = [], ("LM Studio's server isn't running. Open LM Studio > Developer > Start server, "
                                    "then press ↻." if backend == "lmstudio" else
+                                   "FastFlowLM's server isn't running. Run: flm serve qwen3vl-it:4b, then press ↻."
+                                   if backend == "fastflowlm" else
                                    "Ollama isn't running. Start the Ollama app, then press ↻.")
             # Back on the UI thread (Tk isn't thread-safe): the app's queue runs it there.
             self.app.post(self._models_loaded, models, err, var, cb, info)
@@ -473,7 +485,7 @@ class SettingsWindow:
                   "theme", "appearance", "avatar_size", "panel_expanded", "show_in_screen_share", "voice",
                   "whisper_model", "speak_replies", "tts_engine", "tts_voice", "tts_rate", "tts_pitch", "model",
                   "effort", "fast_mode", "max_parallel", "max_turns", "demo", "provider", "local_model",
-                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "character", "share_mouse"):
+                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "fastflowlm_model", "fastflowlm_url", "character", "share_mouse"):
             try:
                 setattr(s, k, self._value(k))
             except (tk.TclError, ValueError):

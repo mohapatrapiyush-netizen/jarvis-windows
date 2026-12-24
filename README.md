@@ -33,6 +33,9 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
   BMP), PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and text or code files work; up to 10 files of 25 MB
   each. In Chat they are what you talk about; in Act mode they go with the task (for example "fill this form using
   the attached PDF"), and you can also attach files while steering a running task.
+- **Run on the NPU.** On Ryzen AI laptops, Settings > AI > Run it with > **FastFlowLM (NPU)** runs the local model
+  on the NPU, so your graphics stay free. Install [FastFlowLM](https://github.com/ROCm/FastFlowLM), run
+  `flm pull qwen3vl-it:4b` once, and Jarvis starts its server when it needs it.
 - **Memory.** Jarvis remembers facts and preferences between tasks and chats. Say “remember that I use
   Chrome for work”, “forget the Chrome thing” or “what do you remember?”. It also learns as it works: when it
   notices something lasting (where something is, a name you use), it keeps a short note and tells you
