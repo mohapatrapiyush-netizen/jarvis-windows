@@ -512,7 +512,7 @@ def test_local_agent_keeps_going_until_finished(no_real_input):
     a = LocalAgent(Settings(), FakeScreen(), ui=RecUI(), http=http)
     r = a.run("open notepad")
     assert r.text == "Notepad is open." and r.actions == 2 and not http.replies
-    assert "Continue the task" in http.bodies[1]["messages"][-1]["content"]
+    assert "Do that now with the computer_use tool" in http.bodies[1]["messages"][-1]["content"]
 
 
 def test_parse_repeat_requests():
@@ -1382,3 +1382,42 @@ def test_local_act_tasks_do_not_learn_screen_state():
 
     s = Settings(memory_on=True, learn_automatically=True)
     assert REMEMBER_RULE in memory_block(s) and REMEMBER_RULE not in memory_block(s, learn=False)
+
+
+def test_replay_of_the_quiz_loop_from_his_log(no_real_input):
+    """Dec 24 log: 3 identical clicks, Enter, "section complete", then "not yet finished, I need to click Next"
+    as plain text again and again. Jarvis must make it act (tool_choice required), not end on that sentence."""
+    import copy
+
+    from jarvis.local_agent import LocalAgent
+
+    def click(x, y):
+        return {"content": "", "tool_calls": [{"type": "function", "function": {"name": "computer_use",
+                "arguments": f'{{"reason": "pick it", "action": "left_click", "coordinate": [{x}, {y}]}}'}}]}
+
+    enter = {"content": "", "tool_calls": [{"type": "function", "function": {"name": "computer_use",
+             "arguments": '{"reason": "submit", "action": "key", "keys": ["enter"]}'}}]}
+    not_yet = {"content": 'The task is not yet finished. I need to proceed to the next section by clicking the '
+                          '"Next" button.'}
+
+    class Replay:
+        def __init__(self, replies):
+            self.replies, self.bodies = list(replies), []
+
+        def post(self, url, json=None, timeout=None):
+            self.bodies.append(copy.deepcopy(json))
+            msg = self.replies.pop(0) if self.replies else {"content": "All sections are done."}
+            if json.get("tool_choice") == "required" and not msg.get("tool_calls"):
+                msg = click(483, 810)  # forced to use the tool, it clicks Next
+            return SimpleNamespace(status_code=200, text="",
+                                   json=lambda: {"choices": [{"message": msg, "finish_reason": "stop"}]})
+
+    http = Replay([click(370, 400), click(370, 400), click(370, 400), enter,
+                   {"content": "The course section is complete. No further actions are needed."},
+                   not_yet, not_yet, not_yet])
+    a = LocalAgent(Settings(local_backend="lmstudio"), FakeScreen(), ui=RecUI(), http=http)
+    r = a.run("Work through the course")
+    forced = [b for b in http.bodies if b.get("tool_choice") == "required"]
+    assert forced, "a 'not finished, I need to click Next' reply must lead to a forced tool call"
+    assert r.actions >= 5 and r.text == "All sections are done."
+    assert "call the tool" in str(forced[0]["messages"][-1]["content"])

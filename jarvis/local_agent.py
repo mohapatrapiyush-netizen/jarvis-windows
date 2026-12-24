@@ -96,7 +96,10 @@ CONTINUE = ("Continue the task: do the next step now with the computer_use tool.
 VERIFY = ("Look at the screenshot. Is the whole task finished? If not, continue with the computer_use tool. "
           "If it is, reply with your final answer in one or two sentences.")
 INTENT_WORDS = ("i will ", "i'll ", "let me ", "next, ", "next i", "now i ", "i am going to", "i'm going to",
-                "first, ", "then i", "step 1")
+                "first, ", "then i", "step 1", "i need to", "i still need", "i should", "i must", "next step is",
+                "not yet finished", "not finished", "isn't finished", "not complete", "isn't complete",
+                "not yet complete", "not done yet", "by clicking", "need to click", "need to press")
+DO_IT = ("You said: “{said}”. Do that now with the computer_use tool. Don't describe it, call the tool.")
 
 
 def sounds_unfinished(text: str) -> bool:
@@ -500,6 +503,8 @@ class LocalAgent:
             raise LocalStuck(f"wrote {STEP_MAX_TOKENS} tokens without choosing an action (it was probably looping)")
         return msg
 
+    _force_tool = False  # the next LM Studio request must call the tool (tool_choice "required")
+
     def _chat_openai(self, system: str, url: str, model: str, retry: bool = False) -> dict:
         """LM Studio (or any OpenAI-compatible server): /v1/chat/completions."""
         body = {
@@ -511,8 +516,13 @@ class LocalAgent:
             "frequency_penalty": 0.5 if retry else 0.0,
             "stream": False,
         }
+        if self._force_tool:
+            body["tool_choice"] = "required"
         try:
             r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=STEP_TIMEOUT)
+            if r.status_code == 400 and "tool_choice" in body:  # an older server: ask again without it
+                body.pop("tool_choice")
+                r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=STEP_TIMEOUT)
         except Exception as e:
             if is_timeout(e):
                 raise LocalStuck(f"took more than {STEP_TIMEOUT // 60} minutes to answer") from e
@@ -520,6 +530,7 @@ class LocalAgent:
                                    "(Developer > Start server, or run: lms server start).") from e
         if r.status_code >= 400:
             raise LocalUnavailable(f"LM Studio error: {r.text[:200]}. Is the model {model} downloaded?")
+        self._force_tool = False
         choice = (r.json().get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         if choice.get("finish_reason") == "length" and not msg.get("tool_calls"):
@@ -594,6 +605,7 @@ class LocalAgent:
         nudges = 0
         verified = False
         last_sig, same = None, 0  # the same action again and again: the model is stuck
+        self._force_tool = False
         try:
             for turn in range(1, s.max_turns + 1):
                 if self.executor.stopped():
@@ -630,6 +642,9 @@ class LocalAgent:
                     nudge = None
                     if s.mode != "point" and nudges < 3 and (not content or sounds_unfinished(content)):
                         nudge = CONTINUE
+                        if content:  # it said what it would do: hold it to that, and make it use the tool
+                            nudge = DO_IT.format(said=" ".join(content.split())[:200])
+                            self._force_tool = True
                     elif s.mode != "point" and actions and not verified:
                         nudge, verified = VERIFY, True
                     if nudge is None or turn == s.max_turns:
