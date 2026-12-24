@@ -131,7 +131,7 @@ def http_for(backend: str) -> "Http":
         if not key:
             raise LocalUnavailable("Add a Gemini API key first: Settings > AI > Gemini API key (free from "
                                    "aistudio.google.com/apikey).")
-        return Http({"Authorization": f"Bearer {key}"})
+        return GeminiHttp({"Authorization": f"Bearer {key}"})
     return Http()
 
 
@@ -142,8 +142,12 @@ def gemini_error(status: int, text: str) -> str:
     """What a Gemini error means, in plain words."""
     t = text.lower()
     if status == 429 or "resource_exhausted" in t or "quota" in t:
-        return ("Gemini's free-tier limit is used up for now (it has per-minute and per-day caps). Wait a minute "
-                "and try again; if it says the same, the daily limit resets tomorrow. Or switch to the local model.")
+        kind, _wait, _limit = rate_limit_info(text)
+        if kind == "day":
+            return ("Gemini's free daily limit for this model is used up. It resets at midnight Pacific time. "
+                    "Gemini 3.5 Flash-Lite has the biggest free allowance, or switch to the local model.")
+        return ("Gemini's free per-minute limit is still used up after waiting. Try again in a minute, or switch "
+                "to Gemini 3.5 Flash-Lite, which allows more requests a minute.")
     if status in (401, 403) or "api key not valid" in t or "permission" in t:
         return "Google refused the Gemini API key. Check it in Settings > AI, or make a new one at aistudio.google.com/apikey."
     if status == 404:
@@ -301,6 +305,161 @@ class Http:
             if "googleapis.com" in url:
                 raise LocalUnavailable(gemini_error(e.code, text)) from e
             raise LocalUnavailable(f"The local server said: {text[:200]}") from e
+
+
+# Free-tier requests a minute (third-party figures, kept on the low side). Google's own 429 reply wins when it
+# names the limit. One shared pace for every task, chat and summary: the cap is per Google project.
+GEMINI_RPM = {"flash-lite": 10}
+GEMINI_RPM_DEFAULT = 5
+
+
+def gemini_rpm(model: str) -> int:
+    for key, rpm in GEMINI_RPM.items():
+        if key in model:
+            return rpm
+    return GEMINI_RPM_DEFAULT
+
+
+def rate_limit_info(text: str) -> tuple[str, float | None, int | None]:
+    """From a Gemini 429 reply: ("day" or "minute", seconds Google asks us to wait, the limit if it says)."""
+    import re
+
+    kind, wait, limit = "minute", None, None
+    try:
+        data = json.loads(text)
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        details = (data.get("error") or {}).get("details") or []
+    except Exception:
+        details = []
+    for d in details:
+        if not isinstance(d, dict):
+            continue
+        if d.get("retryDelay"):
+            m = re.match(r"([\d.]+)s", str(d["retryDelay"]))
+            if m:
+                wait = float(m.group(1))
+        for v in d.get("violations") or []:
+            qid = str(v.get("quotaId", "")) + str(v.get("quotaMetric", ""))
+            if "PerDay" in qid or "per_day" in qid.lower():
+                kind = "day"
+            try:
+                if "PerMinute" in qid and v.get("quotaValue"):
+                    limit = int(v["quotaValue"])
+            except (TypeError, ValueError):
+                pass
+    if not details:
+        if re.search(r"per[ _-]?day", text, re.I):
+            kind = "day"
+        m = re.search(r"retry in ([\d.]+)\s*s", text, re.I)
+        if m:
+            wait = float(m.group(1))
+    return kind, wait, limit
+
+
+class PaceStopped(Stopped):
+    """The user pressed Stop while Jarvis was waiting for Gemini's rate limit."""
+
+
+class GeminiPacer:
+    """Spaces Gemini requests to the free tier's per-minute cap (a sliding minute per model)."""
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.lock = threading.Lock()
+        self.sent: dict[str, list[float]] = {}
+        self.hold_until: dict[str, float] = {}
+        self.learned: dict[str, int] = {}
+        self.clock, self.sleep = clock, sleep
+
+    def rpm(self, model: str) -> int:
+        return self.learned.get(model) or gemini_rpm(model)
+
+    def _wait_needed(self, model: str) -> float:
+        now = self.clock()
+        times = [t for t in self.sent.get(model, []) if now - t < 60]
+        self.sent[model] = times
+        wait = max(0.0, self.hold_until.get(model, 0) - now)
+        if len(times) >= self.rpm(model):
+            wait = max(wait, 60 - (now - times[0]) + 0.5)
+        if wait <= 0:
+            times.append(now)
+        return wait
+
+    def wait_turn(self, model: str, stop=None, status=None) -> None:
+        told = False
+        while True:
+            with self.lock:
+                wait = self._wait_needed(model)
+            if wait <= 0:
+                if told and status:
+                    status("Asking Gemini…")
+                return
+            if status and not told:
+                status(f"Waiting {int(wait + 0.99)} s for Gemini's free-tier limit ({self.rpm(model)} a minute)…")
+                told = True
+            end = self.clock() + min(wait, 1.0)
+            while self.clock() < end:
+                if stop is not None and stop.is_set():
+                    raise PaceStopped()
+                self.sleep(0.2)
+
+    def hold(self, model: str, seconds: float, limit: int | None = None) -> None:
+        with self.lock:
+            self.hold_until[model] = max(self.hold_until.get(model, 0), self.clock() + seconds)
+            if limit:
+                self.learned[model] = max(1, limit)
+
+
+PACER = GeminiPacer()
+
+
+class GeminiHttp(Http):
+    """Http for Gemini: every chat request waits its turn under the free-tier pace, and a per-minute 429 waits
+    as long as Google asks and tries again. A used-up daily cap is returned at once (waiting won't help)."""
+
+    stop = None  # a threading.Event: Stop pressed
+    status = None  # callable(text): show "Waiting…" in the task
+
+    def _paced(self, url: str, body, send):
+        model = str((body or {}).get("model", "")) if isinstance(body, dict) else ""
+        if "/chat/completions" not in url or not model:
+            return send()
+        for attempt in range(3):
+            PACER.wait_turn(model, self.stop, self.status)
+            r = send()
+            if r.status_code != 429 or attempt == 2:
+                return r
+            kind, wait, limit = rate_limit_info(r.text)
+            if kind == "day":
+                return r
+            PACER.hold(model, min(max(wait or 0, 5), 90) if wait else 60, limit)
+        return r
+
+    def request(self, method: str, url: str, body=None, timeout: float = 30) -> "Http.Response":
+        return self._paced(url, body, lambda: Http.request(self, method, url, body, timeout))
+
+    def stream(self, method: str, url: str, body=None, timeout: float = 300):
+        import urllib.error
+        import urllib.request
+
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {**({"Content-Type": "application/json"} if data else {}), **self.headers}
+        opened: list = []
+
+        def send():
+            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            try:
+                opened.append(urllib.request.urlopen(req, timeout=timeout))
+                return Http.Response(200, "")
+            except urllib.error.HTTPError as e:
+                return Http.Response(e.code, e.read().decode("utf-8", "replace"))
+
+        r = self._paced(url, body, send)
+        if r.status_code >= 400 or not opened:
+            raise LocalUnavailable(gemini_error(r.status_code, r.text))
+        with opened[-1] as resp:
+            for raw in resp:
+                yield raw.decode("utf-8", "replace")
 
 
 VISION_HINTS = ("-vl", "vl-", "vl:", "vision", "llava", "gemma3", "gemma-3", "gemma4", "gemma-4", "pixtral",
@@ -578,6 +737,8 @@ class LocalAgent:
         if self._http is None or getattr(self, "_http_backend", backend) != backend:
             self._http = http_for(backend)
             self._http_backend = backend
+        if isinstance(self._http, GeminiHttp):
+            self._http.stop, self._http.status = self.stop, self.ui.status
         for attempt in (1, 2):
             try:
                 if backend in OPENAI_BACKENDS:
@@ -651,6 +812,8 @@ class LocalAgent:
                 for k in optional:
                     body.pop(k, None)
                 r = self._http.post(endpoint, json=body, timeout=STEP_TIMEOUT)
+        except Stopped:
+            raise
         except Exception as e:
             if is_timeout(e):
                 raise LocalStuck(f"took more than {STEP_TIMEOUT // 60} minutes to answer") from e

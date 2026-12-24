@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .agent import PERSONALITIES, NullUI, Result, emit, field as bfield, memory_block
+from .agent import PERSONALITIES, NullUI, Result, Stopped, emit, field as bfield, memory_block
 from .attachments import Attachment, describe
 from .memory import take_markers
 from .config import FAST_MODE_MODELS, LOCAL_BACKENDS, OPENAI_BACKENDS, Settings, app_dir
@@ -307,6 +307,8 @@ class ChatAgent:
         s = self.settings
         backend, url, model = s.local_target()
         http = self._http or http_for(backend)
+        if hasattr(http, "stop") and hasattr(http, "status"):  # Gemini: wait visibly, and let Stop end the wait
+            http.stop, http.status = self.stop, self.ui.status
         system = self.system()
         msgs = self.local_messages()
         self.ui.status("Thinking (local model)…")
@@ -336,6 +338,8 @@ class ChatAgent:
                     self._stream(piece)
         except LocalUnavailable:
             raise
+        except Stopped:
+            return "".join(parts).strip()  # Stop pressed while waiting for Gemini's rate limit
         except Exception as e:
             where = LOCAL_BACKENDS.get(backend, backend)
             raise LocalUnavailable(f"Couldn't get an answer from {where} ({e}). Is it running, with {model} "

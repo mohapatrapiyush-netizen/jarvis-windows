@@ -207,6 +207,14 @@ Every step is written into the panel as it happens, under your request and above
 Agents call `emit(ui, kind, text)`; `TaskUI.note` keeps the last 200 lines per task in `Task.trace` and passes them
 to the panel. The "💭 Thinking on/off" chip in the panel footer turns this off (setting `show_reasoning`).
 
+## Gemini pacing
+
+`GeminiHttp` (from `http_for("gemini")`) sends every chat request through one process-wide `GeminiPacer`: a
+sliding minute per model, 10 requests for Flash-Lite and 5 for the other Flash models (`GEMINI_RPM`). Waiting shows
+in the task's status and checks Stop every 0.2 s (`PaceStopped`, a `Stopped`). A per-minute 429 holds the model for
+Google's `retryDelay` (or 60 s) and tries again, up to twice; a `quotaValue` in the reply replaces our figure. A
+per-day 429 is returned at once and `gemini_error` says it resets at midnight Pacific time.
+
 ## Panel window and screen scaling
 
 Since 0.13 the panel is a normal Windows window: its title bar has Windows' own minimize, maximize and close

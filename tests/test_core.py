@@ -1482,7 +1482,7 @@ def test_gemini_is_picked_only_on_purpose_and_errors_are_plain(no_real_input, mo
     monkeypatch.setattr("jarvis.config.get_gemini_key", lambda: "AIzaTEST")
     assert la.http_for("gemini").headers == {"Authorization": "Bearer AIzaTEST"}
 
-    assert "free-tier limit" in gemini_error(429, '{"error": {"status": "RESOURCE_EXHAUSTED"}}')
+    assert "per-minute limit" in gemini_error(429, '{"error": {"status": "RESOURCE_EXHAUSTED"}}')
     assert "refused the Gemini API key" in gemini_error(400, "API key not valid. Please pass a valid API key.")
 
     class Google:
@@ -1507,7 +1507,7 @@ def test_gemini_is_picked_only_on_purpose_and_errors_are_plain(no_real_input, mo
 
     a = LocalAgent(g, FakeScreen(), ui=RecUI(), http=Google(429))
     a.messages = [{"role": "user", "content": "hi"}]
-    with pytest.raises(LocalUnavailable, match="free-tier limit"):
+    with pytest.raises(LocalUnavailable, match="per-minute limit"):
         a.chat()
 
 
@@ -1548,3 +1548,74 @@ def test_gemini_thought_signature_goes_back():
 def test_gemini_busy_message():
     from jarvis.local_agent import gemini_error
     assert "too busy" in gemini_error(503, '{"error": {"status": "UNAVAILABLE", "message": "high demand"}}')
+
+
+class _FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_gemini_pacer_spaces_requests_to_the_minute_cap():
+    from jarvis.local_agent import GeminiPacer
+    clock = _FakeClock()
+    p = GeminiPacer(clock=clock, sleep=clock.sleep)
+    said = []
+    for _ in range(10):
+        p.wait_turn("gemini-3.5-flash-lite", status=said.append)
+    assert clock.t == 1000.0 and not said  # 10 a minute go straight through
+    p.wait_turn("gemini-3.5-flash-lite", status=said.append)
+    assert 1059 < clock.t < 1062 and "Waiting" in said[0]
+    for _ in range(5):
+        p.wait_turn("gemini-3.6-flash")  # its own count, 5 a minute
+    start = clock.t
+    p.wait_turn("gemini-3.6-flash")
+    assert clock.t - start > 55
+
+
+def test_gemini_pacer_stop_ends_the_wait():
+    import threading
+    from jarvis.agent import Stopped
+    from jarvis.local_agent import GeminiPacer
+    clock = _FakeClock()
+    p = GeminiPacer(clock=clock, sleep=clock.sleep)
+    p.hold("m-flash", 30)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(Stopped):
+        p.wait_turn("m-flash", stop=stop)
+
+
+def test_rate_limit_info_reads_googles_reply():
+    import json as _j
+    from jarvis.local_agent import gemini_error, rate_limit_info
+    minute = _j.dumps({"error": {"code": 429, "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+            {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "quotaValue": "15"}]},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "37s"}]}})
+    assert rate_limit_info(minute) == ("minute", 37.0, 15)
+    day = _j.dumps([{"error": {"code": 429, "details": [
+        {"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}])
+    assert rate_limit_info(day)[0] == "day"
+    assert "daily limit" in gemini_error(429, day)
+
+
+def test_gemini_http_waits_out_a_minute_429_but_not_a_daily_one(monkeypatch):
+    import json as _j
+    from jarvis import local_agent as la
+    clock = _FakeClock()
+    monkeypatch.setattr(la, "PACER", la.GeminiPacer(clock=clock, sleep=clock.sleep))
+    replies = [la.Http.Response(429, _j.dumps({"error": {"details": [{"retryDelay": "20s"}]}})),
+               la.Http.Response(200, "{}")]
+    monkeypatch.setattr(la.Http, "request", lambda self, *a, **k: replies.pop(0))
+    h = la.GeminiHttp({})
+    r = h.post("https://x/v1beta/openai/chat/completions", json={"model": "gemini-3.5-flash-lite"})
+    assert r.status_code == 200 and clock.t >= 1020
+    daily = _j.dumps({"error": {"details": [{"violations": [{"quotaId": "RequestsPerDay"}]}]}})
+    replies[:] = [la.Http.Response(429, daily), la.Http.Response(200, "{}")]
+    assert h.post("https://x/v1beta/openai/chat/completions", json={"model": "gemini-3.5-flash-lite"}).status_code == 429
