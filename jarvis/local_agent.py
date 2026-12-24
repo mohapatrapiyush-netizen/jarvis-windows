@@ -116,7 +116,41 @@ def backend_name(backend: str) -> str:
     return LOCAL_BACKENDS.get(backend, backend)
 
 
+def chat_url(backend: str, url: str) -> str:
+    """Gemini's OpenAI-style address already ends in /openai; the local servers take /v1/..."""
+    base = url.rstrip("/")
+    return base + "/chat/completions" if backend == "gemini" else base + "/v1/chat/completions"
+
+
+def http_for(backend: str) -> "Http":
+    """An Http client for a backend, with Gemini's key when it is Gemini."""
+    if backend == "gemini":
+        from .config import get_gemini_key
+
+        key = get_gemini_key()
+        if not key:
+            raise LocalUnavailable("Add a Gemini API key first: Settings > AI > Gemini API key (free from "
+                                   "aistudio.google.com/apikey).")
+        return Http({"Authorization": f"Bearer {key}"})
+    return Http()
+
+
+def gemini_error(status: int, text: str) -> str:
+    """What a Gemini error means, in plain words."""
+    t = text.lower()
+    if status == 429 or "resource_exhausted" in t or "quota" in t:
+        return ("Gemini's free-tier limit is used up for now (it has per-minute and per-day caps). Wait a minute "
+                "and try again; if it says the same, the daily limit resets tomorrow. Or switch to the local model.")
+    if status in (401, 403) or "api key not valid" in t or "permission" in t:
+        return "Google refused the Gemini API key. Check it in Settings > AI, or make a new one at aistudio.google.com/apikey."
+    if status == 404:
+        return "Gemini doesn't have that model. Pick another Gemini model in Settings > AI."
+    return f"Gemini error ({status}): {text[:200]}"
+
+
 def unreachable(backend: str) -> str:
+    if backend == "gemini":
+        return "Couldn't reach Google's Gemini service. Check your internet connection, then try again."
     if backend == "fastflowlm":
         return ("Couldn't reach FastFlowLM, and starting it didn't work. Run `flm serve qwen3vl-it:4b` in a "
                 "terminal (install FastFlowLM from github.com/ROCm/FastFlowLM first), then try again.")
@@ -220,13 +254,17 @@ class Http:
         def json(self):
             return json.loads(self.text or "{}")
 
+    def __init__(self, headers: dict | None = None):
+        self.headers = dict(headers or {})
+
     def request(self, method: str, url: str, body=None, timeout: float = 30) -> "Http.Response":
         import urllib.error
         import urllib.request
 
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method,
-                                     headers={"Content-Type": "application/json"} if data else {})
+                                     headers={**({"Content-Type": "application/json"} if data else {}),
+                                              **getattr(self, "headers", {})})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return Http.Response(r.status, r.read().decode("utf-8", "replace"))
@@ -246,13 +284,17 @@ class Http:
 
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method,
-                                     headers={"Content-Type": "application/json"} if data else {})
+                                     headers={**({"Content-Type": "application/json"} if data else {}),
+                                              **getattr(self, "headers", {})})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 for raw in r:
                     yield raw.decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
-            raise LocalUnavailable(f"The local server said: {e.read().decode('utf-8', 'replace')[:200]}") from e
+            text = e.read().decode("utf-8", "replace")
+            if "googleapis.com" in url:
+                raise LocalUnavailable(gemini_error(e.code, text)) from e
+            raise LocalUnavailable(f"The local server said: {text[:200]}") from e
 
 
 VISION_HINTS = ("-vl", "vl-", "vl:", "vision", "llava", "gemma3", "gemma-3", "gemma4", "gemma-4", "pixtral",
@@ -524,8 +566,9 @@ class LocalAgent:
         if mem:
             system += "\n\n" + mem
         backend, url, model = s.local_target()
-        if self._http is None:
-            self._http = Http()
+        if self._http is None or getattr(self, "_http_backend", backend) != backend:
+            self._http = http_for(backend)
+            self._http_backend = backend
         for attempt in (1, 2):
             try:
                 if backend in OPENAI_BACKENDS:
@@ -579,20 +622,29 @@ class LocalAgent:
             "frequency_penalty": 0.5 if retry else 0.0,
             "stream": False,
         }
+        backend = self.settings.local_target()[0]
+        if backend == "gemini":
+            body.pop("frequency_penalty")  # not every Gemini model takes it
+            body["reasoning_effort"] = "low"  # quick steps; thinking tokens count against max_tokens
         if self._force_tool:
             body["tool_choice"] = "required"
+        endpoint = chat_url(backend, url)
+        optional = ("tool_choice", "reasoning_effort", "frequency_penalty")
         try:
-            r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=STEP_TIMEOUT)
-            if r.status_code == 400 and "tool_choice" in body:  # an older server: ask again without it
-                body.pop("tool_choice")
-                r = self._http.post(url.rstrip("/") + "/v1/chat/completions", json=body, timeout=STEP_TIMEOUT)
+            r = self._http.post(endpoint, json=body, timeout=STEP_TIMEOUT)
+            if r.status_code == 400 and any(k in body for k in optional):  # a server that doesn't take one: drop them
+                for k in optional:
+                    body.pop(k, None)
+                r = self._http.post(endpoint, json=body, timeout=STEP_TIMEOUT)
         except Exception as e:
             if is_timeout(e):
                 raise LocalStuck(f"took more than {STEP_TIMEOUT // 60} minutes to answer") from e
-            if self.settings.local_backend == "fastflowlm" and start_fastflowlm(url, model):
+            if backend == "fastflowlm" and start_fastflowlm(url, model):
                 return self._chat_openai(system, url, model, retry=retry)  # it wasn't running: started it
-            raise LocalUnavailable(unreachable(self.settings.local_backend)) from e
+            raise LocalUnavailable(unreachable(backend)) from e
         if r.status_code >= 400:
+            if backend == "gemini":
+                raise LocalUnavailable(gemini_error(r.status_code, r.text))
             raise LocalUnavailable(f"{backend_name(self.settings.local_backend)} error: {r.text[:200]}. "
                                    f"Is the model {model} downloaded?")
         self._force_tool = False

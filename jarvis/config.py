@@ -23,12 +23,17 @@ MODELS = {
 FAST_MODE_MODELS = {"claude-opus-5-5", "claude-fable-5-2"}
 PERSONALITIES = ("butler", "friendly", "concise")
 LOCAL_BACKENDS = {"ollama": "Ollama", "lmstudio": "LM Studio", "fastflowlm": "FastFlowLM (NPU)"}
-OPENAI_BACKENDS = ("lmstudio", "fastflowlm")  # these speak /v1/chat/completions
+OPENAI_BACKENDS = ("lmstudio", "fastflowlm", "gemini")  # these speak /v1/chat/completions
 PROVIDERS = {
     "auto": "Claude, or the local model if Claude can't be used",
     "claude": "Claude only",
     "local": "Local model only (free, offline)",
+    "gemini": "Google Gemini free tier (screenshots go to Google)",
 }
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_MODELS = {"gemini-3.8-flash": "Gemini 3.8 Flash (free tier)", "gemini-3.6-flash": "Gemini 3.6 Flash (free tier)",
+                 "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite (free tier, fastest)"}
+GEMINI_KEYRING_SERVICE = "Jarvis-Gemini"
 
 
 def app_dir() -> Path:
@@ -63,6 +68,7 @@ class Settings:
     lmstudio_model: str = "qwen/qwen3-vl-4b"
     fastflowlm_url: str = "http://127.0.0.1:52625"  # FastFlowLM runs models on the Ryzen AI NPU
     fastflowlm_model: str = "qwen3vl-it:4b"
+    gemini_model: str = "gemini-3.8-flash"  # only used when provider is "gemini"; never a fallback
     # Personal
     user_name: str = ""
     personality: str = "butler"
@@ -136,6 +142,7 @@ class Settings:
         self.lmstudio_model = (self.lmstudio_model or "qwen/qwen3-vl-4b").strip()
         self.fastflowlm_url = (self.fastflowlm_url or "http://127.0.0.1:52625").strip()
         self.fastflowlm_model = (self.fastflowlm_model or "qwen3vl-it:4b").strip()
+        self.gemini_model = (self.gemini_model or "gemini-3.8-flash").strip()
         if self.tts_engine not in ("natural", "windows"):
             self.tts_engine = "natural"
         self.screenshot_long_edge = max(640, min(int(self.screenshot_long_edge), 1920))
@@ -157,7 +164,10 @@ class Settings:
             self.fast_mode = False
 
     def local_target(self) -> tuple[str, str, str]:
-        """(backend, address, model) of the local model in use."""
+        """(backend, address, model) of the non-Claude model in use. Gemini only when picked outright: the "auto"
+        fallback always stays on this PC."""
+        if self.provider == "gemini":
+            return "gemini", GEMINI_URL, self.gemini_model
         if self.local_backend == "lmstudio":
             return "lmstudio", self.lmstudio_url, self.lmstudio_model
         if self.local_backend == "fastflowlm":
@@ -179,6 +189,30 @@ def get_api_key() -> str | None:
         return keyring.get_password(KEYRING_SERVICE, KEYRING_USER)
     except Exception:
         return None
+
+
+def get_gemini_key() -> str | None:
+    env = os.environ.get("GEMINI_API_KEY")
+    if env:
+        return env
+    try:
+        import keyring
+
+        return keyring.get_password(GEMINI_KEYRING_SERVICE, KEYRING_USER)
+    except Exception:
+        return None
+
+
+def set_gemini_key(key: str) -> None:
+    import keyring
+
+    if key:
+        keyring.set_password(GEMINI_KEYRING_SERVICE, KEYRING_USER, key.strip())
+    else:
+        try:
+            keyring.delete_password(GEMINI_KEYRING_SERVICE, KEYRING_USER)
+        except Exception:
+            pass
 
 
 def set_api_key(key: str) -> None:

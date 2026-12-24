@@ -1,6 +1,6 @@
 [project]
 name = "jarvis-windows"
-version = "0.11.0"
+version = "0.12.0"
 description = "A Skydive-style voice and screen agent for Windows"
 requires-python = ">=3.11"
 dynamic = ["dependencies"]

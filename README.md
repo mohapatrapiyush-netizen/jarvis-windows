@@ -33,6 +33,11 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
   BMP), PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and text or code files work; up to 10 files of 25 MB
   each. In Chat they are what you talk about; in Act mode they go with the task (for example "fill this form using
   the attached PDF"), and you can also attach files while steering a running task.
+- **Google Gemini's free tier.** Settings > AI > Use > **Google Gemini free tier**, with a free key from
+  [Google AI Studio](https://aistudio.google.com/apikey) pasted into Settings (kept in Windows Credential Manager).
+  Privacy: on the free tier Google may use what Jarvis sends, including screenshots, to improve its products, so
+  don't use it with private things on screen. Jarvis never falls back to Gemini by itself. The free tier has
+  per-minute and per-day limits, and Jarvis says so when you hit one.
 - **Run on the NPU.** On Ryzen AI laptops, Settings > AI > Run it with > **FastFlowLM (NPU)** runs the local model
   on the NPU, so your graphics stay free. Install [FastFlowLM](https://github.com/ROCm/FastFlowLM), run
   `flm pull qwen3vl-it:4b` once, and Jarvis starts its server when it needs it.

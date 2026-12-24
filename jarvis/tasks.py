@@ -142,7 +142,7 @@ class TaskManager:
         s = self.settings
         if s.demo:
             return False
-        if s.provider == "local":
+        if s.provider in ("local", "gemini"):  # Gemini runs in the same loop as the local models
             return True
         if s.provider == "claude":
             return False

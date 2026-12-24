@@ -1457,3 +1457,55 @@ def test_fastflowlm_backend_uses_openai_api_and_lists_npu_models(no_real_input):
     assert a.chat()["content"] == "Done."
     assert http.urls[0] == "http://127.0.0.1:52625/v1/chat/completions"
     assert http.bodies[0]["model"] == "qwen3vl-it:4b"
+
+
+def test_gemini_is_picked_only_on_purpose_and_errors_are_plain(no_real_input, monkeypatch):
+    import copy
+
+    import pytest
+
+    from jarvis import local_agent as la
+    from jarvis.config import GEMINI_URL
+    from jarvis.local_agent import LocalAgent, LocalUnavailable, chat_url, gemini_error
+
+    auto = Settings(provider="auto", local_backend="lmstudio")
+    assert auto.local_target()[0] == "lmstudio"  # the fallback stays on this PC
+    g = Settings(provider="gemini")
+    g.validate()
+    assert g.provider == "gemini" and g.local_target() == ("gemini", GEMINI_URL, "gemini-3.8-flash")
+    assert chat_url("gemini", GEMINI_URL) == GEMINI_URL + "/chat/completions"
+    assert chat_url("lmstudio", "http://127.0.0.1:1234/") == "http://127.0.0.1:1234/v1/chat/completions"
+
+    monkeypatch.setattr("jarvis.config.get_gemini_key", lambda: None)
+    with pytest.raises(LocalUnavailable, match="Gemini API key"):
+        la.http_for("gemini")
+    monkeypatch.setattr("jarvis.config.get_gemini_key", lambda: "AIzaTEST")
+    assert la.http_for("gemini").headers == {"Authorization": "Bearer AIzaTEST"}
+
+    assert "free-tier limit" in gemini_error(429, '{"error": {"status": "RESOURCE_EXHAUSTED"}}')
+    assert "refused the Gemini API key" in gemini_error(400, "API key not valid. Please pass a valid API key.")
+
+    class Google:
+        def __init__(self, status=200):
+            self.status, self.bodies, self.urls = status, [], []
+
+        def post(self, url, json=None, timeout=None):
+            self.urls.append(url)
+            self.bodies.append(copy.deepcopy(json))
+            if self.status != 200:
+                return SimpleNamespace(status_code=self.status, text='{"error":{"status":"RESOURCE_EXHAUSTED"}}',
+                                       json=lambda: {})
+            return SimpleNamespace(status_code=200, text="", json=lambda: {
+                "choices": [{"message": {"content": "Done."}, "finish_reason": "stop"}]})
+
+    http = Google()
+    a = LocalAgent(g, FakeScreen(), ui=RecUI(), http=http)
+    a.messages = [{"role": "user", "content": "hi"}]
+    assert a.chat()["content"] == "Done."
+    assert http.urls[0] == GEMINI_URL + "/chat/completions"
+    assert http.bodies[0]["model"] == "gemini-3.8-flash" and "frequency_penalty" not in http.bodies[0]
+
+    a = LocalAgent(g, FakeScreen(), ui=RecUI(), http=Google(429))
+    a.messages = [{"role": "user", "content": "hi"}]
+    with pytest.raises(LocalUnavailable, match="free-tier limit"):
+        a.chat()

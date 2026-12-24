@@ -177,13 +177,13 @@ class ChatAgent:
         return "".join(bfield(b, "text", "") for b in msg.content if bfield(b, "type") == "text")
 
     def _summarise_local(self, convo: str) -> str:
-        from .local_agent import Http
+        from .local_agent import chat_url, http_for
 
         backend, url, model = self.settings.local_target()
-        http = self._http or Http()
+        http = self._http or http_for(backend)
         msgs = [{"role": "system", "content": SUMMARY_PROMPT}, {"role": "user", "content": convo[-24_000:]}]
         if backend in OPENAI_BACKENDS:
-            r = http.post(url.rstrip("/") + "/v1/chat/completions", timeout=300,
+            r = http.post(chat_url(backend, url), timeout=300,
                           json={"model": model, "messages": msgs, "temperature": 0.2, "stream": False})
             return ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         r = http.post(url.rstrip("/") + "/api/chat", timeout=300,
@@ -302,11 +302,11 @@ class ChatAgent:
         return out
 
     def _local(self) -> str:
-        from .local_agent import Http, LocalUnavailable, to_openai
+        from .local_agent import LocalUnavailable, chat_url, http_for, to_openai
 
         s = self.settings
         backend, url, model = s.local_target()
-        http = self._http or Http()
+        http = self._http or http_for(backend)
         system = self.system()
         msgs = self.local_messages()
         self.ui.status("Thinking (local model)…")
@@ -318,7 +318,7 @@ class ChatAgent:
         if backend in OPENAI_BACKENDS:
             body = {"model": model, "stream": True, "temperature": 0.4,
                     "messages": [{"role": "system", "content": system}, *[to_openai(m) for m in msgs]]}
-            endpoint = url.rstrip("/") + "/v1/chat/completions"
+            endpoint = chat_url(backend, url)
         else:
             body = {"model": model, "stream": True, "keep_alive": "15m",
                     "options": {"num_ctx": 8192, "temperature": 0.4},

@@ -92,6 +92,12 @@ sequenceDiagram
 
 ### Local model details (`local_agent.py`)
 
+- Gemini: `provider == "gemini"` makes `Settings.local_target()` return Google's OpenAI-compatible endpoint
+  (`GEMINI_URL`, `.../v1beta/openai`, `chat_url` adds `/chat/completions`), and the task runs in the same
+  `LocalAgent` loop. `http_for("gemini")` sends `Authorization: Bearer` with the key from Credential Manager
+  (service `Jarvis-Gemini`, or `GEMINI_API_KEY`). `gemini_error` turns 429 / RESOURCE_EXHAUSTED into a free-tier
+  limit message and 400/401/403 key errors into "Google refused the key". The `auto` fallback never uses Gemini.
+
 - Backends: Ollama (`/api/chat`), LM Studio and FastFlowLM (both `/v1/chat/completions`, `OPENAI_BACKENDS`).
   FastFlowLM runs on the Ryzen AI NPU at `127.0.0.1:52625`; its `/v1/models` lists capabilities (`vision`, `tools`),
   and `start_fastflowlm` launches `flm serve <model>` hidden when the server isn't answering. Measured Dec 24 on a

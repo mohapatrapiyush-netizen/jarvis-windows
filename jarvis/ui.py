@@ -652,6 +652,15 @@ class Panel:
         for x in models:
             m.add_radiobutton(label=f"Local · {x['id']}  ({where}, free)", value=f"local:{x['id']}", variable=var,
                               command=lambda i=x["id"]: self.app.set_local_model(i))
+        from .config import GEMINI_MODELS, get_gemini_key
+
+        if get_gemini_key():
+            m.add_separator()
+            for gid, label in GEMINI_MODELS.items():
+                m.add_radiobutton(label=f"{label} · screenshots go to Google", value=f"gemini:{gid}", variable=var,
+                                  command=lambda g=gid: self.app.set_gemini(g))
+            if s.provider == "gemini":
+                var.set(f"gemini:{s.gemini_model}")
         self.app.refresh_local_models()  # for next time
         m.tk_popup(e.x_root, e.y_root)
 
@@ -663,7 +672,9 @@ class Panel:
         fast = " ⚡" if s.fast_mode else ""
         self.think_chip.configure(fg=p.accent if s.show_reasoning else p.muted,
                                   text="💭 Thinking on" if s.show_reasoning else "💭 Thinking off")
-        if self.app.tasks.use_local():
+        if s.provider == "gemini":
+            self.model_lbl.configure(text=f"Gemini · {s.gemini_model.removeprefix('gemini-')} ▾")
+        elif self.app.tasks.use_local():
             name = s.local_target()[2].split("/")[-1].split(":")[0]
             self.model_lbl.configure(text=f"Local · {name} ▾")
         else:
@@ -1780,6 +1791,13 @@ class JarvisApp:
             s.local_model = model_id
         self.set_model("local")
 
+    def set_gemini(self, model_id: str):
+        s = self.settings
+        s.gemini_model, s.provider = model_id, "gemini"
+        s.save()
+        self.tasks.reset_clients()
+        self.panel.refresh_footer()
+
     def set_model(self, model: str):
         if model == "local":
             self.settings.provider = "local"
@@ -1787,7 +1805,7 @@ class JarvisApp:
             self.tasks.reset_clients()
             self.panel.refresh_footer()
             return
-        if self.settings.provider == "local":
+        if self.settings.provider in ("local", "gemini"):
             self.settings.provider = "auto"
         self.tasks.claude_down_until = 0.0  # picking a Claude model means: try Claude again
         self.settings.model = model

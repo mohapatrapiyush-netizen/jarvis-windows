@@ -9,7 +9,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import APP_NAME, __version__
-from .config import EFFORTS, LOCAL_BACKENDS, MODELS, MODES, PERSONALITIES, PROVIDERS, app_dir, get_api_key, set_api_key
+from .config import (EFFORTS, GEMINI_MODELS, LOCAL_BACKENDS, MODELS, MODES, PERSONALITIES, PROVIDERS, app_dir,
+                     get_api_key, get_gemini_key, set_api_key, set_gemini_key)
 from .speech import NATURAL_VOICES, windows_voices
 from .theme import THEMES, Palette, palette
 
@@ -141,11 +142,12 @@ class SettingsWindow:
 
         # ---------------- AI
         ai = tabs["AI"]
-        self._head(ai, "Anthropic")
+        self._head(ai, "Which AI")
+        self._combo(ai, "Use", "provider", s.provider, PROVIDERS)
+        self._head(ai, "Claude (Anthropic)")
         self._entry(ai, "API key", "api_key", "", show="•",
                     hint=("Saved in Windows Credential Manager. Leave blank to keep the current key."
                           if get_api_key() else "Get one at console.anthropic.com."))
-        self._combo(ai, "Use", "provider", s.provider, PROVIDERS)
         self._combo(ai, "Claude model", "model", s.model, MODELS)
         self._combo(ai, "Effort", "effort", s.effort,
                     {"low": "Low (quickest)", "medium": "Medium (recommended)", "high": "High",
@@ -158,6 +160,16 @@ class SettingsWindow:
         self._spin(ai, "Max steps per task", "max_turns", s.max_turns, 5, 200, 5)
         self._combo(ai, "Screenshot detail", "screenshot_long_edge", str(s.screenshot_long_edge),
                     {"1024": "Low (cheapest)", "1366": "Standard", "1600": "High", "1920": "Highest"})
+        self._head(ai, "Google Gemini (free tier)")
+        self._entry(ai, "Gemini API key", "gemini_key", "", show="•",
+                    hint=("Saved in Windows Credential Manager. Leave blank to keep the current key."
+                          if get_gemini_key() else "Free, no card needed: aistudio.google.com/apikey. Then set Use to "
+                          "Google Gemini above."))
+        self._combo(ai, "Gemini model", "gemini_model", s.gemini_model, GEMINI_MODELS)
+        self._hint(ai, "Privacy: on the free tier Google may use what Jarvis sends, including pictures of your "
+                         "screen, to improve its products. Don't use it with email, banking, work or client data "
+                         "open. Jarvis only uses Gemini when you pick it under Use, never as a fallback. The free "
+                         "tier has per-minute and per-day limits.")
         self._head(ai, "Local model")
         self._combo(ai, "Run it with", "local_backend", s.local_backend, LOCAL_BACKENDS)
         self._local_model_picker(ai, "LM Studio model", "lmstudio_model", s.lmstudio_model, "lmstudio",
@@ -481,11 +493,21 @@ class SettingsWindow:
                 return
         if key:
             set_api_key(key)
+        gkey = self.v["gemini_key"].get().strip()
+        if gkey and not gkey.startswith("AIza"):
+            from tkinter import messagebox
+
+            if not messagebox.askyesno("This doesn't look like a Gemini API key",
+                                       "Gemini API keys from Google AI Studio start with AIza.\n\nSave it anyway?",
+                                       parent=self.win):
+                return
+        if gkey:
+            set_gemini_key(gkey)
         for k in ("user_name", "personality", "mode", "hotkey", "follow_up_seconds", "start_with_windows",
                   "theme", "appearance", "avatar_size", "panel_expanded", "show_in_screen_share", "voice",
                   "whisper_model", "speak_replies", "tts_engine", "tts_voice", "tts_rate", "tts_pitch", "model",
                   "effort", "fast_mode", "max_parallel", "max_turns", "demo", "provider", "local_model",
-                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "fastflowlm_model", "fastflowlm_url", "character", "share_mouse"):
+                  "local_url", "local_backend", "lmstudio_model", "lmstudio_url", "fastflowlm_model", "fastflowlm_url", "gemini_model", "character", "share_mouse"):
             try:
                 setattr(s, k, self._value(k))
             except (tk.TclError, ValueError):
