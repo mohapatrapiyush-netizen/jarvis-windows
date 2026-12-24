@@ -43,6 +43,10 @@ def app_dir() -> Path:
     return d
 
 
+UI_SIZES = {75: "Smallest (75%)", 85: "Smaller (85%)", 100: "Normal (100%)", 115: "Bigger (115%)",
+            130: "Biggest (130%)"}
+
+
 @dataclass
 class Settings:
     # AI
@@ -89,6 +93,7 @@ class Settings:
     show_in_screen_share: bool = False
     avatar_x: int = -1
     avatar_y: int = -1
+    ui_size_pct: int = 100  # Interface size, on top of the screen's own scaling
     panel_expanded: bool = False
     character: str = "orb"  # who the avatar is: see characters.CHARACTERS
     panel_size: list = field(default_factory=list)  # [width, height] of the expanded panel, in pixels
@@ -150,6 +155,8 @@ class Settings:
         self.max_parallel = max(1, min(int(self.max_parallel), 8))
         self.avatar_size = max(56, min(int(self.avatar_size), 160))
         self.opacity = max(0.6, min(float(self.opacity), 1.0))
+        if self.ui_size_pct not in UI_SIZES:
+            self.ui_size_pct = 100
         self.tts_rate = max(-50, min(int(self.tts_rate), 50))
         self.tts_pitch = max(-20, min(int(self.tts_pitch), 20))
         if not (isinstance(self.panel_size, list) and len(self.panel_size) == 2

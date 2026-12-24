@@ -1509,3 +1509,42 @@ def test_gemini_is_picked_only_on_purpose_and_errors_are_plain(no_real_input, mo
     a.messages = [{"role": "user", "content": "hi"}]
     with pytest.raises(LocalUnavailable, match="free-tier limit"):
         a.chat()
+
+
+def test_ui_size_setting_is_validated():
+    s = Settings(ui_size_pct=85)
+    s.validate()
+    assert s.ui_size_pct == 85
+    s = Settings(ui_size_pct=63)
+    s.validate()
+    assert s.ui_size_pct == 100
+
+
+def test_close_warns_only_when_something_runs(monkeypatch):
+    from types import SimpleNamespace
+    pytest.importorskip("tkinter")
+    from tkinter import messagebox
+    from jarvis import ui
+
+    asked, quit_calls = [], []
+    app = SimpleNamespace(tasks=SimpleNamespace(tasks={}), repeater=SimpleNamespace(active=lambda: []),
+                          panel=None, root=None, quit=lambda: quit_calls.append(1))
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(a[1]) or False)
+    ui.JarvisApp.close_requested(app)
+    assert quit_calls == [1] and asked == []
+    app.tasks.tasks = {1: SimpleNamespace(status="running", chat=False)}
+    ui.JarvisApp.close_requested(app)
+    assert quit_calls == [1] and "1 task is still running" in asked[0]
+
+
+def test_gemini_thought_signature_goes_back():
+    from jarvis.local_agent import to_openai
+    m = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "a", "function": {"name": "computer_use", "arguments": "{}"},
+         "extra_content": {"google": {"thought_signature": "sig"}}}]}
+    assert to_openai(m)["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": "sig"}}
+
+
+def test_gemini_busy_message():
+    from jarvis.local_agent import gemini_error
+    assert "too busy" in gemini_error(503, '{"error": {"status": "UNAVAILABLE", "message": "high demand"}}')

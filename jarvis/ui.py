@@ -52,6 +52,36 @@ def virtual_screen() -> tuple[int, int, int, int]:
     return m(76), m(77), m(78), m(79)
 
 
+def monitor_at(x: int, y: int) -> tuple[tuple[int, int, int, int], float]:
+    """The work area (x, y, width, height, taskbar left out) and scale (1.0 = 100%) of the monitor nearest a
+    point, in physical pixels."""
+    if sys.platform != "win32":
+        return (0, 0, 1920, 1040), 1.0
+    import ctypes
+    from ctypes import wintypes
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    try:
+        u = ctypes.windll.user32
+        u.MonitorFromPoint.restype = ctypes.c_void_p  # a handle: the default int return type mangles it
+        mon = ctypes.c_void_p(u.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2))  # nearest
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        u.GetMonitorInfoW(mon, ctypes.byref(mi))
+        r = mi.rcWork
+        dx, dy = ctypes.c_uint(96), ctypes.c_uint(96)
+        try:
+            ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy))
+        except Exception:
+            pass
+        return (r.left, r.top, r.right - r.left, r.bottom - r.top), dx.value / 96
+    except Exception:
+        return (0, 0, 1920, 1040), 1.0
+
+
 def ex_style(hwnd: int, add: int = 0, remove: int = 0) -> None:
     if sys.platform != "win32" or not hwnd:
         return
@@ -316,7 +346,11 @@ class Panel:
         s = app.settings
         self.expanded = s.panel_expanded
         w = self.win = tk.Toplevel(app.root)
-        w.overrideredirect(True)
+        # A normal window frame: Windows' own minimize, maximize and close buttons, and drag-to-resize on every edge.
+        w.title(APP_NAME)
+        w.resizable(True, True)
+        w.minsize(app.px(self.MIN_W_ANY), app.px(self.MIN_H_ANY))
+        w.protocol("WM_DELETE_WINDOW", app.close_requested)
         w.attributes("-topmost", True)
         w.attributes("-alpha", s.opacity)
         w.configure(bg=p.bg, highlightthickness=1, highlightbackground=p.border)
@@ -339,13 +373,8 @@ class Panel:
         self.expand_btn = self._icon(btns, "⤡" if self.expanded else "⤢", self.toggle_expand, "Expand")
         self.history_btn = self._icon(btns, "🕘", lambda: app.history_menu(self.history_btn))
         self._icon(btns, "🧠", app.open_memory)
-        for glyph, cmd in (("⚙", app.open_settings), ("—", app.minimize), ("✕", app.minimize)):
-            self._icon(btns, glyph, cmd)
+        self._icon(btns, "⚙", app.open_settings)
         btns.winfo_children()[0].pack_configure()
-        for wdg in (h, titles, logo, *titles.winfo_children()):
-            wdg.bind("<ButtonPress-1>", self._drag_start, add="+")
-            wdg.bind("<B1-Motion>", self._drag_move, add="+")
-            wdg.bind("<ButtonRelease-1>", lambda _e: app.save_panel_position(), add="+")
         tk.Frame(w, bg=p.border, height=1).pack(fill="x", padx=14)
 
         # transcript
@@ -463,40 +492,14 @@ class Panel:
         newc.bind("<Button-1>", lambda _e: app.new_conversation())
         self.refresh_footer()
 
-        # Resize handles on the edges and corners (the window has no OS frame). Made last so they sit on top.
-        self.grips: list[tk.Frame] = []
-        g = app.px(6)
-        c = app.px(14)
-        specs = [
-            ("n", "size_ns", dict(relx=0, rely=0, relwidth=1, height=g)),
-            ("s", "size_ns", dict(relx=0, rely=1, y=-g, relwidth=1, height=g)),
-            ("w", "size_we", dict(relx=0, rely=0, width=g, relheight=1)),
-            ("e", "size_we", dict(relx=1, x=-g, rely=0, width=g, relheight=1)),
-            ("nw", "size_nw_se", dict(relx=0, rely=0, width=c, height=c)),
-            ("se", "size_nw_se", dict(relx=1, rely=1, x=-c, y=-c, width=c, height=c)),
-            ("ne", "size_ne_sw", dict(relx=1, rely=0, x=-c, width=c, height=c)),
-            ("sw", "size_ne_sw", dict(relx=0, rely=1, y=-c, width=c, height=c)),
-        ]
-        for side, cursor, place in specs:
-            grip = tk.Frame(w, bg=p.bg, cursor=cursor,
-                            highlightthickness=0)
-            grip.place_info_spec = place
-            grip.bind("<ButtonPress-1>", lambda e, sd=side: self._resize_start(e, sd))
-            grip.bind("<B1-Motion>", self._resize_move)
-            grip.bind("<ButtonRelease-1>", lambda _e: self._resize_end())
-            self.grips.append(grip)
-        # a small visible handle in the bottom-right corner
-        self.corner = tk.Label(w, text="◢", bg=p.bg, fg=p.muted, font=("Segoe UI Symbol", 8), cursor="size_nw_se")
-        self.corner.bind("<ButtonPress-1>", lambda e: self._resize_start(e, "se"))
-        self.corner.bind("<B1-Motion>", self._resize_move)
-        self.corner.bind("<ButtonRelease-1>", lambda _e: self._resize_end())
-
         self._enable_drop(w, self.text, self.entry, box)
 
         self.hwnd = hwnd_of(w)
-        ex_style(self.hwnd, add=WS_EX_TOOLWINDOW, remove=WS_EX_APPWINDOW)
+        ex_style(self.hwnd, add=WS_EX_APPWINDOW, remove=WS_EX_TOOLWINDOW)  # a taskbar button, so minimize works
         dwm_chrome(self.hwnd, p.dark)
+        self._applied: tuple[int, int] | None = None
         self.apply_size()
+        w.bind("<Configure>", self._on_configure, add="+")
         w.withdraw()
 
     # ------------------------------------------------------------------ widgets
@@ -681,98 +684,74 @@ class Panel:
             self.model_lbl.configure(text=f"{SHORT_MODEL.get(s.model, s.model)}{fast} ▾")
 
     # ------------------------------------------------------------------ layout
-    MIN_W, MIN_H = 480, 400  # smallest expanded size, before DPI scaling
+    MIN_W, MIN_H = 480, 400  # default floor for a saved expanded size, before DPI scaling
+    MIN_W_ANY, MIN_H_ANY = 340, 260  # the smallest the window can be dragged to
 
     def apply_size(self):
         """Size the panel. Only touches the window when something actually changed (re-sizing it on every
         refresh made it flicker while tasks ran)."""
+        if self.win.state() == "zoomed":
+            return  # maximized: Windows owns the size
         size = self.app.settings.panel_size
         fixed = bool(self.expanded and size)
-        lines = 3 if fixed else (16 if self.expanded else 6)
+        lines = 3 if fixed else (12 if self.expanded else 5)
         if int(self.text.cget("height")) != lines:
             self.text.configure(height=lines)
         glyph = "⤡" if self.expanded else "⤢"
         if self.expand_btn.cget("text") != glyph:
             self.expand_btn.configure(text=glyph)
         self.win.update_idletasks()
+        _x0, _y0, aw, ah = self.app.work_area()
         if fixed:
             # A fixed size: let the transcript take whatever room is left, so the input never gets cut off.
-            left, top, vw, vh = virtual_screen()
-            width = max(self.app.px(self.MIN_W), min(size[0], vw))
-            height = max(self.app.px(self.MIN_H), min(size[1], vh))
+            width = max(self.app.px(self.MIN_W_ANY), min(size[0], aw))
+            height = max(self.app.px(self.MIN_H_ANY), min(size[1], ah - self.app.px(40)))
         else:
-            width = self.app.px(640 if self.expanded else 470)
+            width = self.app.px(600 if self.expanded else 440)
             height = self.win.winfo_reqheight()
+        # never taller than the screen it is on, less the title bar and taskbar
+        width = min(width, int(aw * 0.9))
+        height = min(height, int(ah * 0.8))
         if (width, height) != (self.win.winfo_width(), self.win.winfo_height()):
+            self._applied = (width, height)
             self.win.geometry(f"{width}x{height}")
         if int(str(self.confirm_text.cget("wraplength")) or 0) != width - 60:
             self.confirm_text.configure(wraplength=width - 60)
-        if getattr(self, "_grips_on", None) != self.expanded:
-            self._grips_on = self.expanded
-            self._show_grips(self.expanded)
 
-    def _show_grips(self, on: bool):
-        for grip in self.grips:
-            if on:
-                grip.place(**grip.place_info_spec)
-                grip.lift()
-            else:
-                grip.place_forget()
-        if on:
-            self.corner.place(relx=1, rely=1, x=-self.app.px(16), y=-self.app.px(16))
-            self.corner.lift()
-        else:
-            self.corner.place_forget()
-
-    def _resize_start(self, e, side: str):
-        w = self.win
-        self._resize = (side, e.x_root, e.y_root, w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height())
-
-    def _resize_move(self, e):
-        if not getattr(self, "_resize", None):
+    def _on_configure(self, e):
+        """The user dragged an edge: keep that size (and use it from now on)."""
+        if e.widget is not self.win or self.win.state() != "normal" or not self.win.winfo_viewable():
             return
-        side, x0, y0, wx, wy, ww, wh = self._resize
-        dx, dy = e.x_root - x0, e.y_root - y0
-        min_w, min_h = self.app.px(self.MIN_W), self.app.px(self.MIN_H)
-        x, y, width, height = wx, wy, ww, wh
-        if "e" in side:
-            width = max(min_w, ww + dx)
-        if "s" in side:
-            height = max(min_h, wh + dy)
-        if "w" in side:
-            width = max(min_w, ww - dx)
-            x = wx + ww - width
-        if "n" in side:
-            height = max(min_h, wh - dy)
-            y = wy + wh - height
+        size = (e.width, e.height)
+        if self._applied and abs(size[0] - self._applied[0]) <= 2 and abs(size[1] - self._applied[1]) <= 2:
+            return  # our own geometry() call
+        if size == (self.win.winfo_reqwidth(), self.win.winfo_reqheight()):
+            return
+        self._applied = size
         self.text.configure(height=3)  # the transcript fills the rest, so the input never gets cut off
-        self.win.geometry(f"{width}x{height}+{x}+{y}")
-        self.confirm_text.configure(wraplength=width - 60)
+        self.confirm_text.configure(wraplength=max(100, e.width - 60))
         self.app.panel_moved = True
+        if getattr(self, "_save_job", None):
+            self.win.after_cancel(self._save_job)
+        self._save_job = self.win.after(600, lambda: self._save_size(size))
 
-    def _resize_end(self):
-        if not getattr(self, "_resize", None):
-            return
-        self._resize = None
+    def _save_size(self, size):
+        self._save_job = None
         s = self.app.settings
-        s.panel_size = [self.win.winfo_width(), self.win.winfo_height()]
+        s.panel_size = [size[0], size[1]]
+        if not self.expanded:
+            self.expanded = s.panel_expanded = True
+            self.expand_btn.configure(text="⤡")
         s.save()
-        self.app.save_panel_position()
 
     def toggle_expand(self):
         self.expanded = not self.expanded
         self.app.settings.panel_expanded = self.expanded
+        if self.win.state() == "zoomed":
+            self.win.state("normal")
         self.app.settings.save()
         self.apply_size()
         self.app.place_panel()
-
-    def _drag_start(self, e):
-        self._drag = (e.x_root - self.win.winfo_x(), e.y_root - self.win.winfo_y())
-
-    def _drag_move(self, e):
-        dx, dy = getattr(self, "_drag", (0, 0))
-        self.win.geometry(f"+{e.x_root - dx}+{e.y_root - dy}")
-        self.app.panel_moved = True
 
     # ------------------------------------------------------------------ content
     def add(self, who: str, text: str, tag: str | None = None, files: list[str] | None = None,
@@ -1067,9 +1046,6 @@ class Panel:
                 row.frame.pack(fill="x", pady=2)
             for tid in ids:
                 self.cards[tid].frame.pack(fill="x", pady=2)
-            if self.expanded:
-                for grip in (*self.grips, self.corner):
-                    grip.lift()  # keep the resize grips above the new card
         spin = "◐◓◑◒"[int(time.monotonic() * 4) % 4]
         for t in shown:
             self.cards[t.id].update(t, spin, self.app.settings.show_reasoning, self.expanded)
@@ -1089,8 +1065,11 @@ class JarvisApp:
         self.q: queue.Queue = queue.Queue()
         self.root = tk.Tk()
         self.root.withdraw()
-        # Tk is DPI aware here, so sizes are physical pixels: scale our layout with the display.
-        self.dpi = max(1.0, self.root.winfo_fpixels("1i") / 96)
+        # Tk is DPI aware here, so sizes are physical pixels. Tk would scale everything for the main display, which
+        # is far too big on a 100% screen beside a 150% laptop. Scale for the screen Jarvis sits on instead, times
+        # the user's Interface size.
+        self.dpi = self.ui_scale(settings)
+        self.root.tk.call("tk", "scaling", self.dpi * 96 / 72)
         self.p: Palette = palette(settings.theme, settings.appearance)
         self.screen = Screen(settings.screenshot_long_edge)
         self.desktop = Desktop()
@@ -1162,6 +1141,44 @@ class JarvisApp:
             self.panel.add("sys", transcript.strip()[-4000:])
         if visible:
             self.show_panel(listen=False)
+
+    @staticmethod
+    def ui_scale(settings: Settings) -> float:
+        x, y = settings.avatar_x, settings.avatar_y
+        if x < 0 or y < 0:
+            x, y = 1, 1  # the main display
+        _area, scale = monitor_at(x, y)
+        return max(0.6, scale * settings.ui_size_pct / 100)
+
+    def work_area(self) -> tuple[int, int, int, int]:
+        """The usable part of the screen the panel (or else the avatar) is on."""
+        try:
+            if self.panel and self.panel.win.winfo_viewable():
+                w = self.panel.win
+                return monitor_at(w.winfo_rootx() + w.winfo_width() // 2, w.winfo_rooty() + 10)[0]
+            if self.avatar:
+                return monitor_at(self.avatar.win.winfo_x() + 10, self.avatar.win.winfo_y() + 10)[0]
+        except tk.TclError:
+            pass
+        return monitor_at(1, 1)[0]
+
+    def close_requested(self):
+        """The panel's ✕: quit Jarvis, after a warning if anything is still running."""
+        running = [t for t in self.tasks.tasks.values() if t.status == "running" and not getattr(t, "chat", False)]
+        repeats = self.repeater.active()
+        if running or repeats:
+            parts = []
+            if running:
+                parts.append(f"{len(running)} task{'s are' if len(running) != 1 else ' is'} still running")
+            if repeats:
+                parts.append(f"{len(repeats)} repeat{'s are' if len(repeats) != 1 else ' is'} scheduled")
+            msg = " and ".join(parts) + ". Quitting Jarvis stops " + ("them" if len(running) + len(repeats) > 1
+                                                                       else "it") + ".\n\nQuit anyway?"
+            from tkinter import messagebox
+            if not messagebox.askyesno(f"Quit {APP_NAME}?", msg, icon="warning", default="no",
+                                       parent=self.panel.win if self.panel else self.root):
+                return
+        self.quit()
 
     def px(self, value: float) -> int:
         return int(round(value * self.dpi))
@@ -1451,18 +1468,19 @@ class JarvisApp:
     def place_panel(self):
         if self.panel_moved and self.panel_visible():
             return
-        s, g = self.settings, self.screen.geometry
         pw = self.panel.win
         pw.update_idletasks()
         # A user-sized panel is bigger than it asks for, so place it by its real size, or it hangs off the screen.
         w = max(pw.winfo_reqwidth(), pw.winfo_width())
-        h = max(pw.winfo_reqheight(), pw.winfo_height())
+        h = max(pw.winfo_reqheight(), pw.winfo_height()) + self.px(32)  # and the title bar
         ax, ay = self.avatar.win.winfo_x(), self.avatar.win.winfo_y()
         aw = self.avatar.w
-        x = ax - w - 8 if ax - w - 8 > g.left else ax + aw + 8
-        y = min(max(g.top + 10, ay + aw - h), g.top + g.height - h - self.px(56))
-        x = max(g.left, min(x, g.left + g.width - w))
-        y = max(g.top, y)
+        # the screen the avatar is on, which may not be the main one
+        gl, gt, gw, gh = monitor_at(ax + aw // 2, ay + aw // 2)[0]
+        x = ax - w - 8 if ax - w - 8 > gl else ax + aw + 8
+        y = min(max(gt + 10, ay + aw - h), gt + gh - h - self.px(8))
+        x = max(gl, min(x, gl + gw - w))
+        y = max(gt, y)
         if (pw.winfo_x(), pw.winfo_y()) != (x, y):
             pw.geometry(f"+{x}+{y}")
 

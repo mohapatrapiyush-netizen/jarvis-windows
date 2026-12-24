@@ -207,11 +207,22 @@ Every step is written into the panel as it happens, under your request and above
 Agents call `emit(ui, kind, text)`; `TaskUI.note` keeps the last 200 lines per task in `Task.trace` and passes them
 to the panel. The "💭 Thinking on/off" chip in the panel footer turns this off (setting `show_reasoning`).
 
-## Resizing the panel
+## Panel window and screen scaling
 
-The expanded panel has resize handles on every edge and corner (it has no Windows frame, so these are our own,
-placed on top of the window). The size is saved as `panel_size` and comes back next time. The transcript takes
-whatever height is left, so the input and footer always stay visible. Smallest size: 480 × 400 (before scaling).
+Since 0.13 the panel is a normal Windows window: its title bar has Windows' own minimize, maximize and close
+buttons, it has a taskbar button (so minimize works), and every edge resizes it. `Panel._on_configure` tells a
+user resize from our own `geometry()` calls (`_applied`), saves the size as `panel_size` after 600 ms and switches
+to the expanded layout. The transcript takes whatever height is left, so the input and footer stay visible.
+Smallest size: 340 × 260 (before scaling). The panel never opens taller than 80% of its screen's work area.
+
+Close (✕) calls `JarvisApp.close_requested`: it quits Jarvis, and first asks if tasks are running or repeats
+are scheduled. Esc and a click on the avatar still just hide the panel.
+
+Tk scales everything by the main display's DPI, which is far too big on a 100% screen beside a 150% laptop.
+`JarvisApp.ui_scale` uses the DPI of the monitor the avatar sits on (`monitor_at`, `GetDpiForMonitor`) times
+`ui_size_pct` (Settings > Appearance > Interface size), and sets `tk scaling` to match before any widget is
+made. It takes effect at start. Settings opens on the screen under the mouse, at most 82% of its height, with
+scrolling tabs and Save pinned to the bottom.
 
 ## Characters
 

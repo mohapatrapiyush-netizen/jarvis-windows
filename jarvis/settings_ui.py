@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import APP_NAME, __version__
-from .config import (EFFORTS, GEMINI_MODELS, LOCAL_BACKENDS, MODELS, MODES, PERSONALITIES, PROVIDERS, app_dir,
+from .config import (UI_SIZES, EFFORTS, GEMINI_MODELS, LOCAL_BACKENDS, MODELS, MODES, PERSONALITIES, PROVIDERS, app_dir,
                      get_api_key, get_gemini_key, set_api_key, set_gemini_key)
 from .speech import NATURAL_VOICES, windows_voices
 from .theme import THEMES, Palette, palette
@@ -113,6 +113,9 @@ class SettingsWindow:
         self._theme_picker(a, s.theme)
         self._radio(a, "Mode", "appearance", s.appearance, {"dark": "Dark", "light": "Light", "system": "Match Windows"})
         self._head(a, "Avatar and panel")
+        self._combo(a, "Interface size", "ui_size_pct", s.ui_size_pct, UI_SIZES,
+                    hint="Jarvis follows the scaling of the screen it sits on. Pick smaller if it looks too big. "
+                         "Applies the next time Jarvis starts.")
         self._scale(a, "Avatar size", "avatar_size", s.avatar_size, 56, 140)
         self._scale(a, "Panel opacity (%)", "opacity_pct", round(s.opacity * 100), 60, 100)
         self._check(a, "Open the panel expanded", "panel_expanded", s.panel_expanded)
@@ -279,7 +282,8 @@ class SettingsWindow:
 
             u = ctypes.windll.user32
             pt = wintypes.POINT(self.app.root.winfo_pointerx(), self.app.root.winfo_pointery())
-            mon = u.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+            u.MonitorFromPoint.restype = ctypes.c_void_p
+            mon = ctypes.c_void_p(u.MonitorFromPoint(pt, 2))  # MONITOR_DEFAULTTONEAREST
             mi = MONITORINFO()
             mi.cbSize = ctypes.sizeof(MONITORINFO)
             if u.GetMonitorInfoW(mon, ctypes.byref(mi)):
@@ -561,12 +565,12 @@ class SettingsWindow:
         if key:
             set_api_key(key)
         gkey = self.v["gemini_key"].get().strip()
-        if gkey and not gkey.startswith("AIza"):
+        if gkey and (len(gkey) < 30 or any(ch.isspace() for ch in gkey) or gkey.startswith("sk-")):
             from tkinter import messagebox
 
             if not messagebox.askyesno("This doesn't look like a Gemini API key",
-                                       "Gemini API keys from Google AI Studio start with AIza.\n\nSave it anyway?",
-                                       parent=self.win):
+                                       "Gemini API keys from Google AI Studio are one long word of 39 or more "
+                                       "letters and digits.\n\nSave it anyway?", parent=self.win):
                 return
         if gkey:
             set_gemini_key(gkey)
@@ -585,6 +589,7 @@ class SettingsWindow:
         except (tk.TclError, ValueError):
             pass
         s.opacity = int(self._value("opacity_pct")) / 100
+        s.ui_size_pct = int(self._value("ui_size_pct"))
         s.hotkey = (s.hotkey or "ctrl+space").strip().lower()
         s.validate()
         s.save()

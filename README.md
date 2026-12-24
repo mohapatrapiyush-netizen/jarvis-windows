@@ -62,7 +62,10 @@ For how Jarvis is built, which models it uses and where it keeps its data, see
   before it types into its own window. It never clicks while you hold a mouse button. Hovering and dragging still
   move your real pointer. Turn this off in Settings > General ("Let me keep using the mouse while Jarvis works").
   Tip: with two screens, keep working on the second one; Jarvis works on the main screen.
-- **Resize the expanded panel** by dragging any edge or corner. It remembers the size.
+- **Resize the panel** by dragging any edge or corner. It remembers the size. The title bar has the usual
+  minimize, maximize and close buttons. Close quits Jarvis, and asks first if tasks are still running.
+- **Interface size** (Settings > Appearance) makes everything smaller or bigger. Jarvis already follows the
+  scaling of the screen it sits on.
 - **Steer or stop a running task.** While a task runs, what you type or say goes to it ("use Chrome instead",
   "skip that step") and it uses that at its next step. Pick **+ New task** above the box to start something else
   instead. Stop with the red **Stop** button in the panel or in the bubble by the orb, by saying "stop", or with

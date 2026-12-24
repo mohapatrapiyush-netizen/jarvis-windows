@@ -135,6 +135,9 @@ def http_for(backend: str) -> "Http":
     return Http()
 
 
+GEMINI_BUSY_WAITS = (3, 10)  # seconds between retries when Google says a model is busy
+
+
 def gemini_error(status: int, text: str) -> str:
     """What a Gemini error means, in plain words."""
     t = text.lower()
@@ -145,6 +148,9 @@ def gemini_error(status: int, text: str) -> str:
         return "Google refused the Gemini API key. Check it in Settings > AI, or make a new one at aistudio.google.com/apikey."
     if status == 404:
         return "Gemini doesn't have that model. Pick another Gemini model in Settings > AI."
+    if status in (500, 503) or "unavailable" in t or "high demand" in t or "overloaded" in t:
+        return ("Google says this Gemini model is too busy right now. Try again in a few minutes, or pick another "
+                "Gemini model in Settings > AI (or the footer's model menu).")
     return f"Gemini error ({status}): {text[:200]}"
 
 
@@ -450,9 +456,12 @@ def to_openai(m: dict) -> dict:
         for c in m["tool_calls"]:
             fn = c.get("function", {})
             args = fn.get("arguments", {})
-            calls.append({"id": c.get("id", ""), "type": "function",
-                          "function": {"name": fn.get("name", "computer_use"),
-                                       "arguments": args if isinstance(args, str) else json.dumps(args)}})
+            call = {"id": c.get("id", ""), "type": "function",
+                    "function": {"name": fn.get("name", "computer_use"),
+                                 "arguments": args if isinstance(args, str) else json.dumps(args)}}
+            if c.get("extra_content"):  # Gemini 3's thought signature: it refuses the next step without it
+                call["extra_content"] = c["extra_content"]
+            calls.append(call)
         return {"role": "assistant", "content": m.get("content") or "", "tool_calls": calls}
     if role == "tool":
         return {"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "content": m.get("content", "")}
@@ -632,6 +641,12 @@ class LocalAgent:
         optional = ("tool_choice", "reasoning_effort", "frequency_penalty")
         try:
             r = self._http.post(endpoint, json=body, timeout=STEP_TIMEOUT)
+            if backend == "gemini":
+                for wait in GEMINI_BUSY_WAITS:  # "high demand" spikes are usually over in seconds
+                    if r.status_code not in (500, 503):
+                        break
+                    time.sleep(wait)
+                    r = self._http.post(endpoint, json=body, timeout=STEP_TIMEOUT)
             if r.status_code == 400 and any(k in body for k in optional):  # a server that doesn't take one: drop them
                 for k in optional:
                     body.pop(k, None)
