@@ -214,6 +214,8 @@ class SettingsWindow:
 
         # ---------------- buttons
         tk.Label(bar, text=f"{APP_NAME} {__version__}", bg=p.bg, fg=p.muted, font=("Segoe UI", 9)).pack(side="left")
+        self._more = tk.Label(bar, text="", bg=p.bg, fg=p.accent, font=("Segoe UI Semibold", 9))
+        self._more.pack(side="left", padx=(14, 0))
         ttk.Button(bar, text="Save", style="Accent.TButton", command=self.save).pack(side="right")
         ttk.Button(bar, text="Cancel", command=self.cancel).pack(side="right", padx=8)
         w.bind("<Escape>", lambda _e: self.cancel())
@@ -223,14 +225,48 @@ class SettingsWindow:
         elif welcome:
             nb.select(3)
         self._fit_to_screen()
+        # The wheel scrolls the open tab wherever the pointer is in the window (binding it on the canvas alone
+        # stopped working as soon as the pointer was over a field).
+        w.bind("<MouseWheel>", self._wheel, add="+")  # a toplevel binding sees events from every widget in it
+        nb.bind("<<NotebookTabChanged>>", lambda _e: self._update_more(), add="+")
+        self._update_more()
         w.focus_force()
+
+    def _current(self):
+        try:
+            return self._canvases[self.nb.index("current")]
+        except (tk.TclError, IndexError):
+            return None
+
+    def _wheel(self, e):
+        cur = self._current()
+        if cur and cur[0].winfo_height() < cur[1].winfo_reqheight():
+            cur[0].yview_scroll(-1 if e.delta > 0 else 1, "units")
+            self._update_more()
+
+    def _update_more(self):
+        """Say "More below" in the button bar while the open tab has settings out of sight."""
+        cur = self._current()
+        more = ""
+        if cur:
+            c, inner = cur
+            if c.winfo_height() > 1 and inner.winfo_reqheight() > c.winfo_height() + 4:
+                top, bottom = c.yview()
+                more = "▼ More below, scroll down" if bottom < 0.995 else ("▲ More above" if top > 0.005 else "")
+        if self._more.cget("text") != more:
+            self._more.configure(text=more)
 
     def _scrolling(self, page) -> ttk.Frame:
         """A tab whose content scrolls when it is taller than the window. Returns the frame to fill."""
         p = self.app.p
         canvas = tk.Canvas(page, bg=p.surface, highlightthickness=0, borderwidth=0)
         bar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
-        canvas.configure(yscrollcommand=bar.set)
+        def scrolled(first, last):
+            bar.set(first, last)
+            if hasattr(self, "_more"):
+                self._update_more()
+
+        canvas.configure(yscrollcommand=scrolled, yscrollincrement=20)
         inner = ttk.Frame(canvas, padding=16)
         item = canvas.create_window(0, 0, window=inner, anchor="nw")
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -238,18 +274,6 @@ class SettingsWindow:
         canvas.pack(side="left", fill="both", expand=True)
         bar.pack(side="right", fill="y")
 
-        def wheel(e):
-            if canvas.winfo_height() < inner.winfo_reqheight():
-                canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
-
-        def hook(_e):
-            canvas.bind_all("<MouseWheel>", wheel)
-
-        def unhook(_e):
-            canvas.unbind_all("<MouseWheel>")
-
-        canvas.bind("<Enter>", hook)
-        canvas.bind("<Leave>", unhook)
         self._canvases.append((canvas, inner))
         return inner
 
@@ -320,7 +344,7 @@ class SettingsWindow:
         if hint:
             self._hint(f, hint)
 
-    def _combo(self, f, label, key, value, options: dict, on_change=None):
+    def _combo(self, f, label, key, value, options: dict, on_change=None, hint=None):
         r = self._next(f)
         self._label(f, label, r)
         labels = list(options.values())
@@ -331,6 +355,9 @@ class SettingsWindow:
         self.v[key] = (var, cb)
         if on_change:
             cb.bind("<<ComboboxSelected>>", lambda _e: on_change())
+        cb.bind("<MouseWheel>", lambda e: self._wheel(e) or "break")  # scroll the page, don't change the choice
+        if hint:
+            self._hint(f, hint)
         return cb
 
     def _check(self, f, label, key, value, hint=None):
