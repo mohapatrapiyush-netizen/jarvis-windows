@@ -63,7 +63,6 @@ class SettingsWindow:
         w.title(f"{APP_NAME} settings")
         w.configure(bg=p.bg)
         w.attributes("-topmost", True)
-        w.resizable(False, False)
         style_ttk(w, p)
         app.apply_window_chrome(w)
 
@@ -76,14 +75,19 @@ class SettingsWindow:
                      "Jarvis without one.", bg=p.bg, fg=p.fg, wraplength=int(520 * app.dpi), justify="left",
                      font=("Segoe UI", 10)).pack(fill="x", padx=18, pady=(8, 0))
 
+        # Save and Cancel sit at the bottom, packed first so they stay visible however small the window is.
+        bar = self._bar = tk.Frame(w, bg=p.bg)
+        bar.pack(side="bottom", fill="x", padx=18, pady=(0, 14))
         nb = self.nb = ttk.Notebook(w)
         nb.pack(fill="both", expand=True, padx=10, pady=10)
         self.v = {}
         tabs = {}
+        self._canvases = []
         for name in ("General", "Appearance", "Voice", "AI", "Privacy"):
-            f = ttk.Frame(nb, padding=16)
+            page = ttk.Frame(nb)
+            nb.add(page, text=name)
+            f = self._scrolling(page)
             f.columnconfigure(1, weight=1)
-            nb.add(f, text=name)
             tabs[name] = f
             f._row = 0  # type: ignore[attr-defined]
 
@@ -206,8 +210,6 @@ class SettingsWindow:
             row=pv._row, column=0, sticky="w", pady=(12, 0))  # type: ignore[attr-defined]
 
         # ---------------- buttons
-        bar = tk.Frame(w, bg=p.bg)
-        bar.pack(fill="x", padx=18, pady=(0, 14))
         tk.Label(bar, text=f"{APP_NAME} {__version__}", bg=p.bg, fg=p.muted, font=("Segoe UI", 9)).pack(side="left")
         ttk.Button(bar, text="Save", style="Accent.TButton", command=self.save).pack(side="right")
         ttk.Button(bar, text="Cancel", command=self.cancel).pack(side="right", padx=8)
@@ -217,10 +219,75 @@ class SettingsWindow:
             nb.select(list(tabs).index(tab))
         elif welcome:
             nb.select(3)
-        w.update_idletasks()
-        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
-        w.geometry(f"+{(sw - w.winfo_width()) // 2}+{max(20, (sh - w.winfo_height()) // 3)}")
+        self._fit_to_screen()
         w.focus_force()
+
+    def _scrolling(self, page) -> ttk.Frame:
+        """A tab whose content scrolls when it is taller than the window. Returns the frame to fill."""
+        p = self.app.p
+        canvas = tk.Canvas(page, bg=p.surface, highlightthickness=0, borderwidth=0)
+        bar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        inner = ttk.Frame(canvas, padding=16)
+        item = canvas.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
+        canvas.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+
+        def wheel(e):
+            if canvas.winfo_height() < inner.winfo_reqheight():
+                canvas.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+
+        def hook(_e):
+            canvas.bind_all("<MouseWheel>", wheel)
+
+        def unhook(_e):
+            canvas.unbind_all("<MouseWheel>")
+
+        canvas.bind("<Enter>", hook)
+        canvas.bind("<Leave>", unhook)
+        self._canvases.append((canvas, inner))
+        return inner
+
+    def _fit_to_screen(self):
+        """Size the window to its content, but never taller or wider than the screen it opens on (work area,
+        so the taskbar doesn't cover Save). Tabs scroll for the rest."""
+        w = self.win
+        w.update_idletasks()
+        want_w = max(inner.winfo_reqwidth() for _c, inner in self._canvases) + 40
+        want_h = max(inner.winfo_reqheight() for _c, inner in self._canvases)
+        x0, y0, sw, sh = self._work_area()
+        chrome = w.winfo_reqheight() - max(c.winfo_reqheight() for c, _i in self._canvases)
+        height = min(want_h + chrome, int(sh * 0.82))
+        width = min(want_w, int(sw * 0.95))
+        for c, _i in self._canvases:
+            c.configure(width=width - 40, height=max(120, height - chrome))
+        w.resizable(True, True)
+        w.minsize(min(width, 420), min(height, 360))
+        w.geometry(f"{width}x{height}+{x0 + (sw - width) // 2}+{y0 + max(10, (sh - height) // 3)}")
+
+    def _work_area(self) -> tuple[int, int, int, int]:
+        """(x, y, width, height) of the work area of the monitor the app is on, in Tk pixels."""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+            u = ctypes.windll.user32
+            pt = wintypes.POINT(self.app.root.winfo_pointerx(), self.app.root.winfo_pointery())
+            mon = u.MonitorFromPoint(pt, 2)  # MONITOR_DEFAULTTONEAREST
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if u.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                r = mi.rcWork
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        except Exception:
+            pass
+        return 0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight() - 48
 
     # ------------------------------------------------------------------ field helpers
     def _next(self, f):
